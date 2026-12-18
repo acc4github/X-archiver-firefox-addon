@@ -1,0 +1,41 @@
+{
+  "manifest_version": 3,
+  "name": "Local X Post Archiver 2",
+  "version": "3.24",
+  "description": "Archives X posts (with full loaded threads, cards, notes, automatic sensitive expansion) to a local Python/SQLite server. Snapshots are immutable.",
+
+  "permissions": [
+    "cookies"
+  ],
+
+  "host_permissions": [
+    "*://x.com/*",
+    "*://twitter.com/*",
+    "http://127.0.0.1/*"
+  ],
+
+  "content_scripts": [
+    {
+      "matches": ["*://x.com/*", "*://twitter.com/*"],
+      "js": ["content.js"]
+    },
+    {
+      "matches": ["http://127.0.0.1/*"],
+      "js": ["local-ui.js"]
+    }
+  ],
+
+  "background": {
+    "scripts": ["background.js"]
+  },
+
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "amyleigh-x-archiver@local.tool2",
+      "strict_min_version": "140.0",
+      "data_collection_permissions": {
+        "required": ["websiteContent"]
+      }
+    }
+  }
+}
