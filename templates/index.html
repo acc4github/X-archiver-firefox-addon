@@ -1,0 +1,880 @@
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>X Archive</title>
+<style>
+  body { margin:0; background:#fff; color:#0f1419; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; }
+  .header { position:sticky; top:0; background:#fff; border-bottom:1px solid #eff3f4; padding:12px 20px; z-index:10; }
+  .header h1 { margin:0 0 8px 0; font-size:20px; }
+  .controls { display:flex; gap:10px; flex-wrap:wrap; align-items:center; }
+  .controls select, .controls input, .controls button {
+    background:#eff3f4; border:1px solid #eff3f4; border-radius:20px; padding:6px 12px; color:#0f1419; font-size:14px;
+  }
+  .controls button { cursor:pointer; }
+  .container { max-width:600px; margin:0 auto; padding:0 0 40px 0; }
+  .post { border-bottom:1px solid #eff3f4; }
+  .post-content { display:flex; padding:12px 12px 12px 12px; }
+  .avatar { width:40px; height:40px; border-radius:50%; margin-right:10px; flex-shrink:0; background:#eff3f4; object-fit:cover; position:relative; z-index:2; }
+  .body { flex:1; min-width:0; }
+  .meta { display:flex; align-items:center; gap:4px; font-size:15px; flex-wrap:wrap; margin-bottom:2px; }
+  .username { font-weight:700; display:inline-flex; align-items:center; gap:3px; }
+  .handle { color:#536471; }
+  .time { color:#536471; text-decoration:none; }
+  .time:hover { text-decoration:underline; }
+  .archived-label { color:#536471; opacity:0.7; margin-left:auto; text-decoration:none; }
+  .verified-svg { width:16px; height:16px; flex-shrink:0; }
+  .affiliate-badge { width:16px; height:16px; border-radius:3px; object-fit:cover; flex-shrink:0; border:1px solid #cfd9de; box-sizing:border-box; }
+
+  .text { margin:4px 0 8px 0; white-space:pre-wrap; word-wrap:break-word; font-size:15px; line-height:1.4; }
+  .translation-note { font-size:13px; color:#536471; margin:0 0 4px 0; }
+  .translation-note button { background:none; border:none; color:#1d9bf0; cursor:pointer; font-size:13px; padding:0; margin-left:6px; }
+  .translation-note button:hover { text-decoration:underline; }
+  .stats { display:flex; gap:16px; margin-top:10px; color:#536471; font-size:13px; }
+  .stats span strong { color:#0f1419; }
+  .media { display:grid; gap:2px; margin-top:8px; border-radius:16px; overflow:hidden; background:#eff3f4; width:100%; }
+  .media.m1 { grid-template-columns:1fr; }
+  .media.m2 { grid-template-columns:1fr 1fr; }
+  .media.m3 { grid-template-columns:1fr 1fr; grid-template-rows:auto auto; }
+  .media.m3 > :first-child { grid-row:1 / span 2; }
+  .media.m4 { grid-template-columns:1fr 1fr; }
+  .media img, .media video { width:100%; height:180px; object-fit:cover; display:block; background:#000; }
+  .media.m1 img, .media.m1 video { height:auto; max-height:480px; object-fit:contain; }
+  .quote .media { margin-top:6px; }
+  .quote .media.m1 img, .quote .media.m1 video { max-height:320px; }
+  .vid-thumb { position:relative; margin-top:6px; border-radius:12px; overflow:hidden; background:#000; cursor:pointer; max-width:280px; }
+  .vid-thumb img { width:100%; height:auto; max-height:160px; object-fit:cover; display:block; }
+  .vid-dur { position:absolute; bottom:6px; right:6px; background:rgba(0,0,0,0.75); color:#fff; font-size:12px; font-weight:600; padding:2px 6px; border-radius:4px; }
+  .article-thumb { position:relative; margin-top:6px; border-radius:12px; overflow:hidden; background:#000; }
+  .article-thumb img { width:100%; height:auto; max-height:200px; object-fit:cover; display:block; }
+  .article-label { position:absolute; bottom:6px; left:6px; background:rgba(0,0,0,0.6); color:#fff; font-size:12px; font-weight:600; padding:2px 8px; border-radius:4px; }
+  .article-content-box { border:1px solid #cfd9de; border-radius:12px; padding:10px; margin-top:6px; }
+  .vid-play { position:absolute; top:50%; left:50%; transform:translate(-50%,-50%); background:rgba(0,0,0,0.6); color:#fff; width:36px; height:36px; border-radius:50%; display:flex; align-items:center; justify-content:center; font-size:16px; }
+  .actions { margin-top:8px; margin-bottom:8px; display:flex; gap:12px; }
+  .actions button, .actions a { 
+    background:none; 
+    border:none; 
+    color:#536471; 
+    cursor:pointer; 
+    font-size:13px; 
+    text-decoration:none; 
+    padding:0; 
+    margin:0;
+  }
+  .actions button:hover, .actions a:hover { color:#1d9bf0; }
+  .edit-box { display:none; margin-top:8px; }
+  .edit-box textarea { width:100%; min-height:80px; border:1px solid #cfd9de; border-radius:8px; padding:8px; font-family:inherit; }
+  .quote { border:1px solid #cfd9de; border-radius:16px; padding:12px; margin-top:8px; }
+  .quote .text {
+    display: -webkit-box;
+    -webkit-line-clamp: 5;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+  }
+  .card { border:1px solid #cfd9de; border-radius:16px; padding:12px; margin-top:8px; display:flex; gap:12px; align-items:flex-start; }
+  .card img { width:72px; height:72px; object-fit:cover; border-radius:8px; flex-shrink:0; }
+  .card-title { font-weight:600; font-size:14px; margin-bottom:4px; }
+  .card-url { color:#536471; font-size:13px; word-break:break-all; }
+  .note { margin-top:8px; padding:12px; background:#f7f9f9; border-radius:12px; font-size:15px; white-space:pre-wrap; line-height:1.4; }
+  .community-note {
+    margin-top: 6px;
+    padding: 0px 10px;
+    background: #f7f9f9;
+    border: 1px solid #cfd9de;
+    border-radius: 12px;
+    font-size: 14px;
+    line-height: 1.4;
+    white-space: pre-line;
+    word-wrap: break-word;
+  }
+  .community-note-header {
+    font-weight: 600;
+    font-size: 13px;
+    color: #0f1419;
+    margin-bottom: 4px;
+  }
+  .community-note a {
+    color: #1d9bf0;
+    word-break: break-all;
+  }
+  .tombstone {
+    margin-top: 8px;
+    padding: 12px 16px;
+    background: #f7f9f9;
+    border: 1px solid #eff3f4;
+    border-radius: 16px;
+    color: #536471;
+    font-size: 15px;
+    line-height: 1.4;
+    text-align: center;
+  }
+  .tombstone strong { color: #0f1419; font-weight: 600; }
+  .thread-set { margin:0; }
+  .thread-set .ancestor,
+  .thread-set .main-in-thread {
+    position: relative;
+    background: #fff;
+    margin: 0;
+    padding: 12px 16px 8px 16px;
+    display: flex;
+  }
+  .thread-set .ancestor::before {
+    content: "";
+    position: absolute;
+    left: 35px;
+    top: 52px;
+    bottom: -4px;
+    width: 2px;
+    background: #cfd9de;
+    z-index: 1;
+  }
+  .thread-set .main-in-thread::before { display: none; }
+  .ancestor { margin-bottom:0; }
+  .poll { margin-top:8px; }
+  .poll-option { position:relative; border:1px solid #cfd9de; border-radius:8px; margin:4px 0; overflow:hidden; }
+  .poll-bar { position:absolute; left:0; top:0; bottom:0; background:#eff3f4; }
+  .poll-label { position:relative; padding:8px 12px; display:flex; justify-content:space-between; }
+  .poll-pct { font-weight:700; }
+  #sentinel { height:40px; }
+  .loading { text-align:center; color:#536471; padding:12px; }
+</style>
+</head>
+<body>
+<div class="header">
+  <h1>X Archive</h1>
+  <div class="controls">
+    <select id="year">
+      {% for y in years %}
+        <option value="{{ y }}" {% if y == selected %}selected{% endif %}>{{ y }}</option>
+      {% endfor %}
+    </select>
+    <select id="sort">
+      <option value="desc">Newest first</option>
+      <option value="asc">Oldest first</option>
+    </select>
+    <select id="month">
+      <option value="">All months</option>
+      <option value="01">January</option>
+      <option value="02">February</option>
+      <option value="03">March</option>
+      <option value="04">April</option>
+      <option value="05">May</option>
+      <option value="06">June</option>
+      <option value="07">July</option>
+      <option value="08">August</option>
+      <option value="09">September</option>
+      <option value="10">October</option>
+      <option value="11">November</option>
+      <option value="12">December</option>
+    </select>
+    <label style="font-size:13px; color:#536471; display:flex; align-items:center; gap:4px;">
+      <input type="checkbox" id="archivedOrder" checked> archived order
+    </label>
+    <input type="text" id="q" placeholder="Search...">
+    <button onclick="resetAndLoad()">Search</button>
+    <button onclick="reclaim()">Reclaim space</button>
+    <button onclick="updateYtdlp()">Update yt-dlp</button>
+  </div>
+</div>
+<div class="container" id="feed"></div>
+<div id="sentinel"></div>
+<div class="loading" id="loading" style="display:none;">Loading...</div>
+
+<script>
+function verifiedSvg(type) {
+  const colors = { blue: "#1d9bf0", gold: "#d18800", grey: "#829aab" };
+  const fill = colors[type] || colors.blue;
+  return `<svg class="verified-svg" viewBox="0 0 22 22" aria-label="Verified account"><g><path fill="${fill}" d="M20.396 11c-.018-.646-.215-1.275-.57-1.816-.354-.54-.852-.972-1.438-1.246.223-.607.27-1.264.14-1.897-.131-.634-.437-1.218-.882-1.687-.47-.445-1.053-.75-1.687-.882-.633-.13-1.29-.083-1.897.14-.273-.587-.704-1.086-1.245-1.44S11.647 1.62 11 1.604c-.646.017-1.273.213-1.813.568s-.969.854-1.24 1.44c-.608-.223-1.267-.272-1.902-.14-.635.13-1.22.436-1.69.882-.445.47-.749 1.055-.878 1.688-.13.633-.08 1.29.144 1.896-.587.274-1.087.705-1.443 1.245-.356.54-.555 1.17-.574 1.817.02.647.218 1.276.574 1.817.356.54.856.972 1.443 1.245-.224.606-.274 1.263-.144 1.896.13.634.433 1.218.877 1.688.47.443 1.054.747 1.687.878.633.132 1.29.084 1.897-.136.274.586.705 1.084 1.246 1.439.54.354 1.17.551 1.816.569.647-.016 1.276-.213 1.817-.567s.972-.854 1.245-1.44c.604.239 1.266.296 1.903.164.636-.132 1.22-.447 1.68-.907.46-.46.776-1.044.908-1.681s.075-1.299-.165-1.903c.586-.274 1.084-.705 1.439-1.246.354-.54.551-1.17.569-1.816zM9.662 14.85l-3.429-3.428 1.293-1.302 2.072 2.072 4.4-4.794 1.347 1.246z"/></g></svg>`;
+}
+function renderAffiliateBadges(badges) {
+  if (!badges || !badges.length) return '';
+  return badges.map(b => {
+    const url = (b && b.image_url) || '';
+    if (!url) return '';
+    return `<img class="affiliate-badge" src="${url}" alt="" title="Affiliate">`;
+  }).join('');
+}
+
+let offset = 0;
+let loading = false;
+let hasMore = true;
+const yearEl = document.getElementById('year');
+const sortEl = document.getElementById('sort');
+const monthEl = document.getElementById('month');
+const archivedOrderEl = document.getElementById('archivedOrder');
+const qEl = document.getElementById('q');
+const feed = document.getElementById('feed');
+const sentinel = document.getElementById('sentinel');
+const loadingEl = document.getElementById('loading');
+
+function resetAndLoad() {
+  offset = 0;
+  hasMore = true;
+  feed.innerHTML = '';
+  loadMore();
+}
+
+async function loadMore() {
+  if (loading || !hasMore || !yearEl.value) return;
+  loading = true;
+  loadingEl.style.display = 'block';
+
+  const params = new URLSearchParams({
+    year: yearEl.value,
+    sort: sortEl.value,
+    month: monthEl.value,
+    archived_order: archivedOrderEl.checked ? '1' : '0',
+    q: qEl.value.trim(),
+    offset: offset
+  });
+
+  const res = await fetch('/api/posts?' + params);
+  const data = await res.json();
+
+  data.posts.forEach(p => feed.insertAdjacentHTML('beforeend', renderPost(p)));
+  hasMore = data.has_more;
+  offset += data.posts.length;
+  loading = false;
+  loadingEl.style.display = 'none';
+}
+
+function escapeHtml(s) {
+  return (s || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function renderTranslationNote(obj, id) {
+  if (!obj || !obj.original_text || obj.original_text === obj.text) return '';
+  const lang = obj.translated_from || 'another language';
+  return `<div class="translation-note" id="trans-${id}"
+       data-original="${escapeHtml(obj.original_text)}"
+       data-translated="${escapeHtml(obj.text)}">Translated from ${escapeHtml(lang)} <button type="button" onclick="toggleOriginal('${id}')">Show original</button></div>`;
+}
+
+function toggleOriginal(id) {
+  const textEl = document.getElementById('text-' + id);
+  const noteEl = document.getElementById('trans-' + id);
+  if (!textEl || !noteEl) return;
+  const isOrig = textEl.dataset.showing === 'original';
+  const next = isOrig ? noteEl.dataset.translated : noteEl.dataset.original;
+  textEl.textContent = next;
+  textEl.dataset.showing = isOrig ? 'translated' : 'original';
+  const btn = noteEl.querySelector('button');
+  if (btn) btn.textContent = isOrig ? 'Show original' : 'Show translation';
+}
+
+function renderImageGrid(urls) {
+  if (!urls || !urls.length) return '';
+  const n = urls.length;
+  let cls = 'media';
+  if (n === 1) cls += ' m1';
+  else if (n === 2) cls += ' m2';
+  else if (n === 3) cls += ' m3';
+  else cls += ' m4';
+  return `<div class="${cls}">` + urls.map(u => `<img src="${u}" alt="">`).join('') + '</div>';
+}
+
+function renderMedia(media, videoDuration) {
+  if (!media || !media.length) return '';
+  const n = media.length;
+  let cls = 'media';
+  if (n === 1) cls += ' m1';
+  else if (n === 2) cls += ' m2';
+  else if (n === 3) cls += ' m3';
+  else cls += ' m4';
+  const durBadge = formatDuration(videoDuration);
+  return `<div class="${cls}">` + media.map(m => {
+    if (m.type === 'video') {
+      return `<video controls preload="metadata" src="/media/${m.path}"></video>`;
+    }
+    if (m.type === 'thumb') {
+      const badge = durBadge ? `<span class="vid-dur">${durBadge}</span>` : '';
+      return `<div class="vid-thumb" style="max-width:none;margin-top:0;">
+                <img src="/media/${m.path}" alt="">
+                ${badge}
+                <span class="vid-play">▶</span>
+              </div>`;
+    }
+    return `<img src="/media/${m.path}" alt="">`;
+  }).join('') + '</div>';
+}
+
+function renderPoll(poll) {
+  if (!poll || !poll.options || poll.options.length < 2) return '';
+  const opts = poll.options.map(o => {
+    const pct = o.percent != null ? o.percent : 0;
+    return `
+      <div class="poll-option">
+        <div class="poll-bar" style="width:${pct}%"></div>
+        <div class="poll-label">
+          <span>${escapeHtml(o.label)}</span>
+          <span class="poll-pct">${pct}%</span>
+        </div>
+      </div>`;
+  }).join('');
+  const votes = poll.total_votes ? `<div style="font-size:13px;color:#536471;margin-top:4px;">${escapeHtml(poll.total_votes)} votes</div>` : '';
+  return `<div class="poll">${opts}${votes}</div>`;
+}
+
+function renderCard(card) {
+  if (!card || (!card.title && !card.url)) return '';
+  const img = card.image ? `<img src="${escapeHtml(card.image)}" alt="">` : '';
+  return `
+    <div class="card">
+      ${img}
+      <div>
+        <div class="card-title">${escapeHtml(card.title || '')}</div>
+        <div class="card-url">${escapeHtml(card.url || '')}</div>
+      </div>
+    </div>`;
+}
+
+function renderNote(note) {
+  if (!note || !note.text) return '';
+  return `<div class="note">${escapeHtml(note.text)}</div>`;
+}
+
+function renderCommunityNote(note) {
+  if (!note || !note.text) return '';
+  const links = (note.links || []).map(u => {
+    const href = typeof u === 'string' ? u : (u.href || '');
+    const text = typeof u === 'string' ? u : (u.text || u.href || '');
+    if (!href) return '';
+    return `<div style="margin-top:4px;"><a href="${escapeHtml(href)}" target="_blank" rel="noopener">${escapeHtml(text)}</a></div>`;
+  }).join('');
+  const icon = `<svg width="16" height="16" viewBox="0 0 24 24" fill="LinkText" style="vertical-align:-2px;margin-right:4px;flex-shrink:0;"><path d="M16 11c1.66 0 2.99-1.34 2.99-3S17.66 5 16 5c-1.66 0-3 1.34-3 3s1.34 3 3 3zm-8 0c1.66 0 2.99-1.34 2.99-3S9.66 5 8 5C6.34 5 5 6.34 5 8s1.34 3 3 3zm0 2c-2.33 0-7 1.17-7 3.5V19h14v-2.5c0-2.33-4.67-3.5-7-3.5zm8 0c-.29 0-.62.02-.97.05 1.16.84 1.97 1.97 1.97 3.45V19h6v-2.5c0-2.33-4.67-3.5-7-3.5z"/></svg>`;
+  return `
+    <div class="community-note">
+      <div class="community-note-header" style="display:flex;align-items:center;">${icon}Community Note</div>
+      <div>${escapeHtml(note.text)}</div>
+      ${links}
+    </div>`;
+}
+
+function renderTombstone(unavail) {
+  if (!unavail || !unavail.unavailable) return '';
+  const reason = escapeHtml(unavail.reason || 'This Post is unavailable');
+  return `<div class="tombstone">${reason}</div>`;
+}
+
+function formatDuration(sec) {
+  if (sec == null || isNaN(sec)) return '';
+  sec = Math.round(sec);
+  const m = Math.floor(sec / 60);
+  const s = sec % 60;
+  return m + ':' + String(s).padStart(2, '0');
+}
+
+function renderQuoteVideo(q) {
+  if (q.video_thumb) {
+    const dur = formatDuration(q.video_duration);
+    const badge = dur ? `<span class="vid-dur">${dur}</span>` : '';
+    const playIcon = `<span class="vid-play">▶</span>`;
+    if (q.video_url) {
+      return `<div class="vid-thumb" onclick="this.nextElementSibling.style.display='block'; this.style.display='none';">
+           <img src="${q.video_thumb}" alt="">
+           ${badge}
+           ${playIcon}
+         </div>
+         <div class="media m1" style="display:none; margin-top:6px;">
+           <video controls preload="metadata" src="${q.video_url}"></video>
+         </div>`;
+    }
+    return `<div class="vid-thumb">
+           <img src="${q.video_thumb}" alt="">
+           ${badge}
+           ${playIcon}
+         </div>`;
+  }
+  if (q.video_url) {
+    return `<div class="media m1"><video controls preload="metadata" src="${q.video_url}"></video></div>`;
+  }
+  return '';
+}
+
+function renderQuote(q, depth = 0, parentId = '') {
+  if (!q || depth > 1) return '';
+  if (q.article_preview) return renderArticleQuote(q.article_preview);
+  const name = escapeHtml(q.display_name || q.username || '');
+  const check = q.verified ? verifiedSvg(q.verified_type) : '';
+  const imgs = renderImageGrid(q.image_urls);
+  const video = renderQuoteVideo(q);
+  const nested = q.quoted ? renderQuote(q.quoted, depth + 1, parentId) : '';
+  const text = q.text || '';
+  const qid = (q.url || '').match(/\/status\/(\d+)/);
+  const nid = qid ? qid[1] : 'x';
+  const tid = 'quote-' + (parentId || 'root') + '-' + nid;
+  const avatar = q.avatar_url
+    ? `<img class="avatar" src="${q.avatar_url}" alt="" style="width:20px;height:20px;margin-right:2px;flex-shrink:0;vertical-align:middle;">`
+    : '';
+  return `
+    <div class="quote">
+      <div class="meta" style="display:flex;align-items:center;gap:4px;">
+        ${avatar}
+        <span class="username" style="line-height:1;display:inline-flex;align-items:center;">${name}${check}</span>
+        ${renderAffiliateBadges(q.affiliate_badges)}
+        <span class="handle" style="line-height:1;">@${escapeHtml(q.username || '')}</span>
+      </div>
+      ${renderTranslationNote(q, tid)}
+      <div class="text" id="text-${tid}">${escapeHtml(text)}</div>
+      ${renderPoll(q.poll)}
+      ${renderCard(q.card)}
+      ${renderNote(q.note)}
+      ${imgs}
+      ${video}
+      ${renderTombstone(q.unavailable)}
+      ${nested}
+      ${renderCommunityNote(q.community_note)}
+    </div>`;
+}
+
+function renderAncestor(a, parentId = '') {
+  if (!a) return '';
+  if (a.article_preview) return renderArticleAncestor(a);
+  const name = escapeHtml(a.display_name || a.username || '');
+  const check = a.verified ? verifiedSvg(a.verified_type) : '';
+  const time = a.timestamp ? a.timestamp.slice(0,16).replace('T',' ') : '';
+  const timeHtml = a.url
+    ? `<a class="time" href="${a.url}" target="_blank">${time}</a>`
+    : `<span class="time">${time}</span>`;
+  const avatar = a.avatar_url
+    ? `<img class="avatar" src="${a.avatar_url}" alt="">`
+    : `<div class="avatar"></div>`;
+  const imgs = renderImageGrid(a.image_urls);
+  const video = a.video_url
+    ? `<div class="media m1"><video controls preload="metadata" src="${a.video_url}"></video></div>`
+    : (a.video_thumb ? renderQuoteVideo(a) : '');
+  const aid = (a.url || '').match(/\/status\/(\d+)/);
+  const nid = aid ? aid[1] : 'x';
+  const tid = 'anc-' + (parentId || 'root') + '-' + nid;
+  return `
+    <div class="ancestor">
+      ${avatar}
+      <div class="body">
+        <div class="meta">
+          <span class="username">${name}${check}</span>
+          ${renderAffiliateBadges(a.affiliate_badges)}
+          <span class="handle">@${escapeHtml(a.username || '')}</span>
+          ${timeHtml}
+        </div>
+        ${renderTranslationNote(a, tid)}
+        <div class="text" id="text-${tid}">${escapeHtml(a.text || '')}</div>
+        ${imgs}
+        ${video}
+        ${renderPoll(a.poll)}
+        ${renderCard(a.card)}
+        ${renderNote(a.note)}
+        ${renderTombstone(a.unavailable)}
+        ${renderQuote(a.quoted, 0, parentId)}
+        ${renderCommunityNote(a.community_note)}
+        <div class="stats">
+          <span><strong>${a.replies || 0}</strong> Replies</span>
+          <span><strong>${a.reposts || 0}</strong> Reposts</span>
+          <span><strong>${a.likes || 0}</strong> Likes</span>
+          <span><strong>${a.views || 0}</strong> Views</span>
+        </div>
+      </div>
+    </div>`;
+}
+
+function renderArticleQuote(preview) {
+  if (!preview) return '';
+  const name = escapeHtml(preview.display_name || preview.username || '');
+  const avatar = preview.avatar_url
+    ? `<img class="avatar" src="${escapeHtml(preview.avatar_url)}" alt="" style="width:20px;height:20px;margin-right:2px;flex-shrink:0;vertical-align:middle;">`
+    : '';
+  const cover = preview.cover
+    ? `<div class="article-thumb">
+         <img src="${escapeHtml(preview.cover)}" alt="">
+         <span class="article-label">X Article</span>
+       </div>`
+    : '';
+  const snippet = escapeHtml(preview.snippet || '') + (preview.snippet ? '...' : '');
+  return `
+    <div class="quote">
+      <div class="meta" style="display:flex;align-items:center;gap:4px;">
+        ${avatar}
+        <span class="username">${name}</span>
+        <span class="handle">@${escapeHtml(preview.username || '')}</span>
+      </div>
+      ${cover}
+      <div class="text">${snippet}</div>
+    </div>`;
+}
+
+function renderArticleAncestor(a) {
+  if (!a) return '';
+  const preview = a.article_preview || {};
+  const name = escapeHtml(a.display_name || a.username || preview.display_name || '');
+  const check = a.verified ? verifiedSvg(a.verified_type) : '';
+  const time = a.timestamp ? a.timestamp.slice(0,16).replace('T',' ') : '';
+  const timeHtml = a.url
+    ? `<a class="time" href="${a.url}" target="_blank">${time}</a>`
+    : `<span class="time">${time}</span>`;
+  const avatar = a.avatar_url
+    ? `<img class="avatar" src="${a.avatar_url}" alt="">`
+    : `<div class="avatar"></div>`;
+  const cover = preview.cover
+    ? `<div class="article-thumb">
+         <img src="${escapeHtml(preview.cover)}" alt="">
+         <span class="article-label">X Article</span>
+       </div>`
+    : '';
+  const rawSnippet = preview.snippet || a.text || '';
+  const snippet = escapeHtml(rawSnippet) + (rawSnippet ? '...' : '');
+  return `
+    <div class="ancestor">
+      ${avatar}
+      <div class="body">
+        <div class="meta">
+          <span class="username">${name}${check}</span>
+          <span class="handle">@${escapeHtml(a.username || preview.username || '')}</span>
+          ${timeHtml}
+        </div>
+        <div class="article-content-box">
+          ${cover}
+          <div class="text">${snippet}</div>
+        </div>
+        <div class="stats">
+          <span><strong>${a.replies || 0}</strong> Replies</span>
+          <span><strong>${a.reposts || 0}</strong> Reposts</span>
+          <span><strong>${a.likes || 0}</strong> Likes</span>
+          <span><strong>${a.views || 0}</strong> Views</span>
+        </div>
+      </div>
+    </div>`;
+}
+
+function renderArticle(a) {
+  const time = a.timestamp ? a.timestamp.slice(0,16).replace('T',' ') : '';
+  const archived = a.archived_at ? a.archived_at.slice(0,16).replace('T',' ') : '';
+  const avatar = a.avatar_path
+    ? `<img class="avatar" src="${a.avatar_path}" alt="">`
+    : `<div class="avatar"></div>`;
+  const blocks = (a.content || []).map(b => {
+    if (b.type === 'image') return `<div class="media m1"><img src="${escapeHtml(b.url)}" alt=""></div>`;
+    if (b.type === 'video') {
+      const poster = b.poster ? ` poster="${escapeHtml(b.poster)}"` : '';
+      return `<div class="media m1"><video controls preload="metadata"${poster} src="${escapeHtml(b.url || '')}"></video></div>`;
+    }
+    // Render runs with bold/italic/strike
+    let inner = '';
+    if (b.runs && b.runs.length) {
+      inner = b.runs.map(r => {
+        let t = escapeHtml(r.text || '');
+        if (r.bold) t = '<strong>' + t + '</strong>';
+        if (r.italic) t = '<em>' + t + '</em>';
+        if (r.strike) t = '<s>' + t + '</s>';
+        return t;
+      }).join('');
+    } else {
+      inner = escapeHtml(b.text || '');
+    }
+    const block = b.block || 'unstyled';
+    if (block === 'header-one') return `<div class="text" style="font-size:24px;font-weight:800;margin:12px 0 6px;">${inner}</div>`;
+    if (block === 'header-two') return `<div class="text" style="font-size:20px;font-weight:700;margin:10px 0 4px;">${inner}</div>`;
+    if (block === 'unordered-list') return `<div class="text" style="margin-left:18px;">• ${inner}</div>`;
+    if (block === 'ordered-list') return `<div class="text" style="margin-left:18px;">${inner}</div>`;
+    if (block === 'blockquote') return `<div class="text" style="border-left:3px solid #cfd9de;padding-left:12px;color:#536471;">${inner}</div>`;
+    return `<div class="text">${inner}</div>`;
+  }).join('');
+  return `
+    <div class="post" id="post-${a.tweet_id}">
+      <div class="post-content">
+        ${avatar}
+        <div class="body">
+          <div class="meta">
+            <span class="username">${escapeHtml(a.display_name || a.username)}</span>
+            <span class="handle">@${escapeHtml(a.username)}</span>
+            <a class="time" href="${escapeHtml(a.url)}" target="_blank">${time}</a>
+          </div>
+          <div id="article-body-${a.tweet_id}">
+            <div class="text" style="font-weight:700;font-size:18px;">${escapeHtml(a.title || '')}</div>
+            ${blocks}
+          </div>
+          <div class="edit-box" id="edit-${a.tweet_id}">
+            <input id="title-${a.tweet_id}" value="${escapeHtml(a.title || '')}" style="width:100%;margin-bottom:4px;">
+            <textarea id="ta-${a.tweet_id}" style="width:100%;min-height:120px;">${escapeHtml((a.content || []).filter(b => b.type === 'text').map(b => (b.runs && b.runs.length) ? b.runs.map(r => { let t = r.text || ''; if (r.bold) t = '**' + t + '**'; if (r.italic) t = '*' + t + '*'; if (r.strike) t = '~~' + t + '~~'; return t; }).join('') : (b.text || '')).join('\n\n'))}</textarea>
+            <button onclick="saveArticleEdit('${a.tweet_id}')">Save</button>
+            <button onclick="cancelArticleEdit('${a.tweet_id}')">Cancel</button>
+          </div>
+          <div class="stats">
+            <span><strong>${a.replies || 0}</strong> Replies</span>
+            <span><strong>${a.reposts || 0}</strong> Reposts</span>
+            <span><strong>${a.likes || 0}</strong> Likes</span>
+            <span><strong>${a.views || 0}</strong> Views</span>
+          </div>
+          <div class="actions">
+            <button onclick="showArticleEdit('${a.tweet_id}')">Edit</button>
+            <button onclick="delArticle('${a.tweet_id}')">Delete</button>
+            ${a.minimal ? '<span class="archived-label" title="Saved with thumbnails only">minimal</span>' : ''}
+            <span class="archived-label" title="Full X Article">article</span>
+            <span class="archived-label" title="Archived at ${archived}">archived ${archived}</span>
+          </div>
+        </div>
+      </div>
+    </div>`;
+}
+
+function renderTimelineArticle(p) {
+  const preview = p.article_preview || {};
+  const time = p.timestamp ? p.timestamp.slice(0,16).replace('T',' ') : '';
+  const archived = p.archived_at ? p.archived_at.slice(0,16).replace('T',' ') : '';
+  const avatar = p.avatar_path
+    ? `<img class="avatar" src="${p.avatar_path}" alt="">`
+    : `<div class="avatar"></div>`;
+  const check = p.verified ? verifiedSvg(p.verified_type) : '';
+  const cover = preview.cover
+    ? `<div class="article-thumb">
+         <img src="${escapeHtml(preview.cover)}" alt="">
+         <span class="article-label">X Article</span>
+       </div>`
+    : '';
+  const snippet = escapeHtml(preview.snippet || p.text || '') + ((preview.snippet || p.text) ? '...' : '');
+  return `
+    <div class="post" id="post-${p.tweet_id}">
+      <div class="post-content">
+        ${avatar}
+        <div class="body">
+          <div class="meta">
+            <span class="username">${escapeHtml(p.display_name || p.username)}${check}</span>
+            <span class="handle">@${escapeHtml(p.username)}</span>
+            <a class="time" href="${escapeHtml(p.url)}" target="_blank">${time}</a>
+          </div>
+          <div class="article-content-box">
+            ${cover}
+            <div class="text">${snippet}</div>
+          </div>
+          <div class="stats">
+            <span><strong>${p.replies || 0}</strong> Replies</span>
+            <span><strong>${p.reposts || 0}</strong> Reposts</span>
+            <span><strong>${p.likes || 0}</strong> Likes</span>
+            <span><strong>${p.views || 0}</strong> Views</span>
+          </div>
+          <div class="actions">
+            <button onclick="showEdit('${p.tweet_id}')" disabled title="Preview only">Edit</button>
+            <button onclick="del('${p.tweet_id}')">Delete</button>
+            <span class="archived-label" title="Article preview from timeline">article</span>
+            <span class="archived-label" title="Archived at ${archived}">archived ${archived}</span>
+          </div>
+        </div>
+      </div>
+    </div>`;
+}
+
+function renderPost(p) {
+  if (p.type === 'article') return renderArticle(p);
+  if (p.article_preview) return renderTimelineArticle(p);
+
+  const time = p.timestamp ? p.timestamp.slice(0,16).replace('T',' ') : '';
+  const archived = p.archived_at ? p.archived_at.slice(0,16).replace('T',' ') : '';
+  const timeHtml = p.url
+    ? `<a class="time" href="${p.url}" target="_blank">${time}</a>`
+    : `<span class="time">${time}</span>`;
+  const archivedHtml = archived
+    ? `<span class="archived-label" title="Archived at ${archived}">archived ${archived}</span>`
+    : '';
+  const minimalHtml = p.minimal
+    ? `<span class="archived-label" title="Saved with thumbnails only">minimal</span>`
+    : '';
+  const chainHtml = p.chain_incomplete
+    ? `<span class="archived-label" title="Reply chain may be incomplete (sensitive media, protected account, deleted post, or syndication error)">incomplete chain</span>`
+    : '';
+  const articleHtml = p.is_article
+    ? `<span class="archived-label" title="Full X Article body">article</span>`
+    : '';
+  const avatar = p.avatar_path
+    ? `<img class="avatar" src="${p.avatar_path}" alt="">`
+    : `<div class="avatar"></div>`;
+  const check = p.verified ? verifiedSvg(p.verified_type) : '';
+  const ancestors = p.ancestors || [];
+  const ancestorsHtml = ancestors.map(a => renderAncestor(a, p.tweet_id)).join('');
+  const hasChain = ancestors.length > 0;
+
+  const mainBlock = `
+    <div class="${hasChain ? 'main-in-thread' : 'post-content'}">
+      ${avatar}
+      <div class="body">
+        <div class="meta">
+          <span class="username">${escapeHtml(p.display_name || p.username)}${check}</span>
+          ${renderAffiliateBadges(p.affiliate_badges)}
+          <span class="handle">@${escapeHtml(p.username)}</span>
+          ${timeHtml}
+        </div>
+        ${renderTranslationNote(p, 'main-' + p.tweet_id)}
+        <div class="text" id="text-main-${p.tweet_id}">${escapeHtml(p.text)}</div>
+        <div class="edit-box" id="edit-${p.tweet_id}">
+          <textarea id="ta-${p.tweet_id}">${escapeHtml(p.text)}</textarea>
+          <button onclick="saveEdit('${p.tweet_id}')">Save</button>
+          <button onclick="cancelEdit('${p.tweet_id}')">Cancel</button>
+        </div>
+        ${renderMedia(p.media, p.video_duration)}
+        ${renderPoll(p.poll)}
+        ${renderCard(p.card)}
+        ${renderNote(p.note)}
+        ${renderTombstone(p.unavailable)}
+        ${p.quoted && p.quoted.article_preview ? renderArticleQuote(p.quoted.article_preview) : renderQuote(p.quoted, 0, p.tweet_id)}
+        ${renderCommunityNote(p.community_note)}
+        <div class="stats">
+          <span><strong>${p.replies}</strong> Replies</span>
+          <span><strong>${p.reposts}</strong> Reposts</span>
+          <span><strong>${p.likes}</strong> Likes</span>
+          <span><strong>${p.views}</strong> Views</span>
+        </div>
+        <div class="actions">
+          <button onclick="showEdit('${p.tweet_id}')">Edit</button>
+          <button onclick="del('${p.tweet_id}')">Delete</button>
+          ${minimalHtml}
+          ${chainHtml}
+          ${articleHtml}
+          ${archivedHtml}
+        </div>
+      </div>
+    </div>`;
+
+  if (!hasChain) {
+    return `<div class="post" id="post-${p.tweet_id}">${mainBlock}</div>`;
+  }
+
+  return `
+  <div class="post" id="post-${p.tweet_id}">
+    <div class="thread-set">
+      ${ancestorsHtml}
+      ${mainBlock}
+    </div>
+  </div>`;
+}
+
+function showEdit(id) {
+  document.getElementById('edit-' + id).style.display = 'block';
+  document.getElementById('text-main-' + id).style.display = 'none';
+}
+function cancelEdit(id) {
+  document.getElementById('edit-' + id).style.display = 'none';
+  document.getElementById('text-main-' + id).style.display = 'block';
+}
+async function saveEdit(id) {
+  const text = document.getElementById('ta-' + id).value;
+  await fetch(`/edit/${yearEl.value}/${id}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ text })
+  });
+  document.getElementById('text-main-' + id).textContent = text;
+  cancelEdit(id);
+}
+function showArticleEdit(id) {
+  const box = document.getElementById('edit-' + id);
+  const body = document.getElementById('article-body-' + id);
+  if (box) box.style.display = 'block';
+  if (body) body.style.display = 'none';
+}
+function cancelArticleEdit(id) {
+  const box = document.getElementById('edit-' + id);
+  const body = document.getElementById('article-body-' + id);
+  if (box) box.style.display = 'none';
+  if (body) body.style.display = 'block';
+}
+function markupToRuns(text) {
+  const runs = [];
+  const re = /~~([\s\S]+?)~~|\*\*([\s\S]+?)\*\*|\*([\s\S]+?)\*/g;
+  let last = 0, m;
+  while ((m = re.exec(text))) {
+    if (m.index > last) runs.push({ text: text.slice(last, m.index), bold: false, italic: false, strike: false });
+    if (m[1] !== undefined) runs.push({ text: m[1], bold: false, italic: false, strike: true });
+    else if (m[2] !== undefined) runs.push({ text: m[2], bold: true, italic: false, strike: false });
+    else if (m[3] !== undefined) runs.push({ text: m[3], bold: false, italic: true, strike: false });
+    last = m.index + m[0].length;
+  }
+  if (last < text.length) runs.push({ text: text.slice(last), bold: false, italic: false, strike: false });
+  return runs.length ? runs : [{ text, bold: false, italic: false, strike: false }];
+}
+async function saveArticleEdit(id) {
+  const title = document.getElementById('title-' + id).value;
+  const body = document.getElementById('ta-' + id).value;
+  const runs = markupToRuns(body);
+  const plain = runs.map(r => r.text).join('');
+  await fetch(`/edit-article/${yearEl.value}/${id}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ title, body: plain, runs })
+  });
+  const post = document.getElementById('post-' + id);
+  if (post) {
+    const titleEl = post.querySelector('.text');
+    if (titleEl) titleEl.textContent = title;
+  }
+  cancelArticleEdit(id);
+}
+
+async function delArticle(id) {
+  const year = yearEl.value;
+  if (!confirm('Delete this article?')) return;
+  await fetch(`/delete-article/${year}/${id}`, { method: 'POST' });
+  const el = document.getElementById('post-' + id);
+  if (el) el.remove();
+}
+
+async function del(id) {
+  const year = yearEl.value;
+  const previewRes = await fetch(`/delete-preview/${year}/${id}`);
+  const preview = await previewRes.json();
+  const files = preview.files || [];
+  let msg = 'Delete this post?';
+  if (files.length) {
+    msg += '\n\nThe following media files will be removed from disk (no other posts reference them):\n' + files.join('\n');
+  } else {
+    msg += '\n\nNo exclusive media files will be removed.';
+  }
+  if (!confirm(msg)) return;
+  await fetch(`/delete/${year}/${id}`, { method: 'POST' });
+  document.getElementById('post-' + id).remove();
+}
+async function reclaim() {
+  if (!yearEl.value) return;
+  if (!confirm('Reclaim free space in the ' + yearEl.value + ' database?')) return;
+  const res = await fetch('/vacuum/' + yearEl.value, { method: 'POST' });
+  if (!res.ok) {
+    alert('Failed.');
+    return;
+  }
+  const data = await res.json();
+  const bytes = data.reclaimed_bytes || 0;
+  if (bytes > 0) {
+    const kb = (bytes / 1024).toFixed(1);
+    const mb = (bytes / 1024 / 1024).toFixed(2);
+    const pretty = bytes >= 1024 * 1024 ? mb + ' MB' : kb + ' KB';
+    alert('Reclaimed ' + pretty + '.');
+  } else {
+    alert('Nothing to reclaim.');
+  }
+}
+
+async function updateYtdlp() {
+  if (!confirm('Update yt-dlp?')) return;
+  const res = await fetch('/update-ytdlp', { method: 'POST' });
+  const data = await res.json();
+  alert(data.output || (data.status === 'ok' ? 'Updated.' : 'Update failed.'));
+}
+
+yearEl.addEventListener('change', resetAndLoad);
+sortEl.addEventListener('change', resetAndLoad);
+monthEl.addEventListener('change', resetAndLoad);
+archivedOrderEl.addEventListener('change', resetAndLoad);
+qEl.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') resetAndLoad();
+});
+
+const observer = new IntersectionObserver(entries => {
+  if (entries[0].isIntersecting) loadMore();
+}, { rootMargin: '200px' });
+observer.observe(sentinel);
+
+resetAndLoad();
+</script>
+</body>
+</html>
