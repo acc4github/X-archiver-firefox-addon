@@ -285,6 +285,7 @@ function extractImages(root, excludeContainers = []) {
     const src = img.src || '';
     if (!src) return false;
     if (src.includes('profile_images')) return false;
+    if (/emoji|twemoji|abs\.twimg\.com/i.test(src)) return false;
     if (/ext_tw_video_thumb|amplify_video_thumb|video_thumb|card_img/.test(src)) return false;
     for (const ex of excludeContainers) {
       if (ex && ex.contains(img)) return false;
@@ -340,7 +341,9 @@ function extractVideoPreview(root, excludeContainers = []) {
     for (const el of thumbCandidates) {
       if (isExcluded(el)) continue;
       const src = el.src || '';
-      if (src && !src.includes('profile_images') && !src.includes('card_img')) {
+      if (!src || /emoji|twemoji|abs\.twimg\.com/i.test(src)) continue;
+      if (src && !src.includes('profile_images') && !src.includes('card_img')
+          && /ext_tw_video_thumb|amplify_video_thumb|tweet_video_thumb|video_thumb/.test(src)) {
         thumb = src;
         break;
       }
@@ -783,7 +786,7 @@ function extractQuoted(root, depth = 0) {
   let qLink = qTime ? qTime.closest('a') : null;
   if (!qLink || !/\/status\/\d+/.test(qLink.href || '') || !notExcluded(qLink)) {
     qLink = Array.from(quote.querySelectorAll('a[href*="/status/"]'))
-      .find(a => /\/status\/\d+/.test(a.href) && notExcluded(a));
+      .find(a => /\/status\/\d+/.test(a.href) && notExcluded(a) && !a.closest('[data-testid="quoteTweet"]'));
   }
 
   const obj = buildPostObject(quote, exclude, {
@@ -1151,7 +1154,7 @@ function addArchiveButtons() {
         } catch (err) {
           btn.innerText = original;
           btn.disabled = false;
-          alert('Could not connect to local server. Is server.py running on 127.0.0.1:5000?');
+          alert('Save is taking long. The post may still be saved — check the archive.');
           console.error(err);
         }
       };
@@ -1206,7 +1209,7 @@ function addArticleArchiveButtons() {
       } catch (err) {
         btn.innerText = original;
         btn.disabled = false;
-        alert('Could not connect to local server. Is server.py running on 127.0.0.1:5000?');
+        alert('Save is taking long. The post may still be saved — check the archive.');
         console.error(err);
       }
     };

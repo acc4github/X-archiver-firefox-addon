@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Local X Post Archiver 2",
-  "version": "3.29",
+  "version": "3.26",
   "description": "Archives X posts (with full loaded threads, cards, notes, automatic sensitive expansion) to a local Python/SQLite server. Snapshots are immutable.",
 
   "permissions": [

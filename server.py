@@ -349,6 +349,21 @@ def localize_affiliate_badges(obj: dict, year: str, refs_out: list, owner_kind: 
                 refs_out.append((fname, "affiliate", owner_kind, owner_key))
     obj["affiliate_badges"] = new_badges if new_badges else []
 
+def is_image_bytes(data: bytes) -> bool:
+    """True if the bytes look like a real image, not an error page."""
+    if not data or len(data) < 16:
+        return False
+    if data.startswith(b"\xff\xd8\xff"):
+        return True
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return True
+    if data.startswith(b"GIF87a") or data.startswith(b"GIF89a"):
+        return True
+    if data.startswith(b"RIFF") and data[8:12] == b"WEBP":
+        return True
+    return False
+
+
 def download_file(url: str, timeout: int = 15) -> bytes | None:
     try:
         r = requests.get(url, timeout=timeout, stream=True)
@@ -363,8 +378,9 @@ def download_file(url: str, timeout: int = 15) -> bytes | None:
 
 
 def media_key(url: str) -> str:
-    """Stable 16-char key for any media URL."""
-    return hashlib.sha1(url.encode("utf-8")).hexdigest()[:16]
+    """Stable 16-char key. Query size/format variants of the same file share one key."""
+    base = (url or "").split("?")[0].strip()
+    return hashlib.sha1(base.encode("utf-8")).hexdigest()[:16]
 
 
 def get_shared_image(image_url: str, year: str, size: str = "orig") -> str | None:
@@ -397,9 +413,12 @@ def get_shared_image(image_url: str, year: str, size: str = "orig") -> str | Non
     fpath = os.path.join(media_dir(year), fname)
     if not os.path.exists(fpath):
         data = download_file(url, timeout=20)
-        # If the normalized URL fails, try the original (DOM URLs are often already valid)
+        if data and not is_image_bytes(data):
+            data = None
         if not data and url != image_url:
             data = download_file(image_url, timeout=20)
+            if data and not is_image_bytes(data):
+                data = None
         if data:
             with open(fpath, "wb") as f:
                 f.write(data)
@@ -409,7 +428,7 @@ def get_shared_image(image_url: str, year: str, size: str = "orig") -> str | Non
     return None
 
 
-def get_shared_thumbnail(status_url: str, year: str, client_thumb_url: str | None = None, size: str = "orig") -> tuple[str | None, int | None]:
+def get_shared_thumbnail(status_url: str, year: str, client_thumb_url: str | None = None, size: str = "orig", tweet_key: str | None = None) -> tuple[str | None, int | None]:
     """Return (local_path, duration_or_None) for a thumbnail. Prefers client-supplied URL.
     Duration is persisted in a companion .dur file so cache hits still return it.
     """
@@ -425,9 +444,9 @@ def get_shared_thumbnail(status_url: str, year: str, client_thumb_url: str | Non
             client_thumb_url = f"{base}?format={fmt}&name=small"
 
     source = client_thumb_url if (client_thumb_url and isinstance(client_thumb_url, str) and client_thumb_url.startswith("http")) else status_url
-    if not source:
+    if not source and not tweet_key:
         return None, None
-    key = media_key(source)
+    key = tweet_key or media_key(source or "")
     mdir = media_dir(year)
     prefix = f"thumb_{key}."
     dur_path = os.path.join(mdir, f"thumb_{key}.dur")
@@ -452,7 +471,7 @@ def get_shared_thumbnail(status_url: str, year: str, client_thumb_url: str | Non
         fname = f"thumb_{key}.{ext}"
         fpath = os.path.join(mdir, fname)
         data = download_file(client_thumb_url, timeout=15)
-        if data:
+        if data and is_image_bytes(data):
             with open(fpath, "wb") as f:
                 f.write(data)
             return f"/media/{year}/{fname}", _read_dur()
@@ -504,6 +523,7 @@ def attach_video_to_obj(obj: dict, year: str, skip: bool = False) -> str | None:
     if not obj or not isinstance(obj, dict):
         return None
     if skip:
+        obj["video_url"] = None
         return None
     if obj.get("video_url"):
         return obj["video_url"]
@@ -580,11 +600,13 @@ def localize_object_media(obj: dict, year: str, refs_out: list, owner_kind: str 
         except Exception:
             obj["video_duration"] = None
 
-    # Images
+    # Images. Drop video posters so they are not saved as broken extra thumbnails.
     urls = obj.get("image_urls") or []
     local_imgs = []
     for u in urls:
         if not u or not isinstance(u, str):
+            continue
+        if re.search(r"video_thumb|amplify_video_thumb|ext_tw_video_thumb", u):
             continue
         path = get_shared_image(u, year, size=size)
         if path:
@@ -600,7 +622,7 @@ def localize_object_media(obj: dict, year: str, refs_out: list, owner_kind: str 
     thumb_url = obj.get("video_thumb_url")
     if (obj.get("has_video") and thumb_url and isinstance(thumb_url, str)
             and thumb_url.startswith("http") and not obj.get("video_thumb")):
-        thumb_path, _ = get_shared_thumbnail(url or thumb_url, year, client_thumb_url=thumb_url, size=size)
+        thumb_path, _ = get_shared_thumbnail(url or thumb_url, year, client_thumb_url=thumb_url, size=size, tweet_key=key)
         if thumb_path:
             obj["video_thumb"] = thumb_path
             fname = thumb_path.split("/")[-1]
@@ -624,10 +646,10 @@ def localize_object_media(obj: dict, year: str, refs_out: list, owner_kind: str 
         thumb_path, duration = None, None
         if known_poster.startswith("http"):
             thumb_path, duration = get_shared_thumbnail(
-                url or known_poster, year, client_thumb_url=known_poster, size=size
+                url or known_poster, year, client_thumb_url=known_poster, size=size, tweet_key=key
             )
         if not thumb_path and url:
-            thumb_path, duration = get_shared_thumbnail(url, year, size=size)
+            thumb_path, duration = get_shared_thumbnail(url, year, size=size, tweet_key=key)
         if thumb_path:
             obj["video_thumb"] = thumb_path
             fname = thumb_path.split("/")[-1]
@@ -713,6 +735,44 @@ def fetch_public_post(tweet_id: str) -> dict | None:
                     } if v.get("url") else {},
                 })
 
+        quoted = None
+        q = tweet.get("quote")
+        if isinstance(q, dict) and q.get("id"):
+            qauthor = q.get("author") or {}
+            quoted = {
+                "id_str": str(q.get("id")),
+                "id": str(q.get("id")),
+                "text": q.get("text") or "",
+                "user": {
+                    "screen_name": qauthor.get("screen_name") or "",
+                    "name": qauthor.get("name") or "",
+                },
+            }
+            qmedia = q.get("media") or {}
+            if isinstance(qmedia, dict) and (qmedia.get("videos") or qmedia.get("photos")):
+                quoted["mediaDetails"] = []
+                for v in qmedia.get("videos") or []:
+                    if isinstance(v, dict):
+                        quoted["mediaDetails"].append({
+                            "type": "video",
+                            "media_url_https": v.get("thumbnail_url") or v.get("url"),
+                            "video_info": {"variants": [{"url": v.get("url"), "content_type": "video/mp4"}]} if v.get("url") else {},
+                        })
+            # One more level: quote of a quote that holds the video
+            nq = q.get("quote")
+            if isinstance(nq, dict) and nq.get("id"):
+                quoted["quoted"] = {
+                    "id_str": str(nq.get("id")),
+                    "url": nq.get("url") or "",
+                    "text": nq.get("text") or "",
+                }
+                nmedia = nq.get("media") or {}
+                if isinstance(nmedia, dict) and nmedia.get("videos"):
+                    quoted["quoted"]["has_video"] = True
+                    v0 = (nmedia.get("videos") or [{}])[0]
+                    if isinstance(v0, dict) and v0.get("url"):
+                        quoted["quoted"]["direct_video_url"] = v0["url"]
+
         return {
             "id_str": str(tweet.get("id") or tweet_id),
             "id": str(tweet.get("id") or tweet_id),
@@ -733,6 +793,7 @@ def fetch_public_post(tweet_id: str) -> dict | None:
                 "profile_image_url_https": author.get("avatar_url") or "",
             },
             "mediaDetails": media_details,
+            "quoted_tweet": quoted,
             "community_note": tweet.get("community_note"),
             "is_note_tweet": bool(tweet.get("is_note_tweet")),
         }
@@ -743,28 +804,16 @@ def fetch_public_post(tweet_id: str) -> dict | None:
 # ----- isolated metadata refresh (public provider only) -----
 
 def fetch_one_counts(tweet_id: str) -> dict | None:
-    """One status call. Returns {views, likes, reposts, replies} or None."""
-    if not tweet_id or not str(tweet_id).isdigit():
+    """Counts for one post, from the same provider fetch as everything else."""
+    raw = fetch_public_post(tweet_id)
+    if not raw or raw.get("__typename") == "TweetTombstone":
         return None
-    try:
-        r = requests.get(
-            f"https://api.fxtwitter.com/status/{tweet_id}",
-            timeout=12,
-            headers={"User-Agent": "Mozilla/5.0"},
-        )
-        if r.status_code != 200:
-            return None
-        t = (r.json() or {}).get("tweet") or {}
-        if not t.get("id"):
-            return None
-        return {
-            "views": t.get("views"),
-            "likes": t.get("likes"),
-            "reposts": t.get("retweets") or t.get("reposts"),
-            "replies": t.get("replies"),
-        }
-    except Exception:
-        return None
+    return {
+        "views": raw.get("views"),
+        "likes": raw.get("favorite_count"),
+        "reposts": raw.get("retweet_count"),
+        "replies": raw.get("reply_count"),
+    }
 
 
 def set_note_line(conn, tweet_id: str, line: str, present: bool) -> None:
@@ -776,7 +825,8 @@ def set_note_line(conn, tweet_id: str, line: str, present: bool) -> None:
     row = conn.execute("SELECT archival_note FROM posts WHERE tweet_id = ?", (tweet_id,)).fetchone()
     if not row:
         return
-    lines = [ln for ln in (row["archival_note"] or "").splitlines() if ln.strip()]
+    existing = row["archival_note"]
+    lines = [ln for ln in (existing or "").splitlines() if ln.strip()]
     if present:
         if line not in lines:
             lines.append(line)
@@ -1210,16 +1260,18 @@ def enrich_post(obj: dict, parent_tweet_id: str = "") -> None:
         if syn and isinstance(syn, dict) and syn.get("text"):
             obj["original_text"] = syn["text"]
 
-    # Prefer the public provider for identity and poll when available
+    # Fill identity only when the client did not already capture it.
+    # Overwriting a quote author from a fetched URL can replace the middle
+    # quote's author with the nested video's author.
     if syn and isinstance(syn, dict):
         user = syn.get("user") or {}
         screen = user.get("screen_name") or ""
-        if screen:
+        if screen and not obj.get("username"):
             obj["username"] = screen
         name = user.get("name")
-        if name:
+        if name and not obj.get("display_name"):
             obj["display_name"] = name
-        if "verified" in user or "is_blue_verified" in user:
+        if not obj.get("verified") and ("verified" in user or "is_blue_verified" in user):
             obj["verified"] = bool(user.get("verified") or user.get("is_blue_verified"))
         poll = poll_from_provider(syn)
         if poll:
@@ -1229,57 +1281,31 @@ def enrich_post(obj: dict, parent_tweet_id: str = "") -> None:
             # when the tweet has no poll card.
             obj["poll"] = None
 
-    # Missing quote URL (and basic fields) via the public provider
-    quoted = obj.get("quoted")
-    if isinstance(quoted, dict) and not quoted.get("url") and parent_tweet_id:
-        enrich_quote_from_provider(quoted, parent_tweet_id)
-    # Recurse into nested quote
-    if isinstance(obj.get("quoted"), dict):
+        # Media gaps from the same fetch. Do not overwrite client media.
+        syn_post = post_from_provider(syn)
+        if syn_post and not obj.get("article_preview"):
+            if not obj.get("image_urls") and syn_post.get("image_urls"):
+                obj["image_urls"] = syn_post["image_urls"]
+            thumb = obj.get("video_thumb_url")
+            if not (isinstance(thumb, str) and thumb.startswith("http")) and syn_post.get("video_thumb_url"):
+                obj["video_thumb_url"] = syn_post["video_thumb_url"]
+            if not obj.get("has_video") and syn_post.get("has_video"):
+                obj["has_video"] = True
+            if not obj.get("direct_video_url") and syn_post.get("direct_video_url"):
+                obj["direct_video_url"] = syn_post["direct_video_url"]
+            if syn_post.get("video_duration") is not None:
+                obj["video_duration"] = syn_post["video_duration"]
+
+    # quote = the quoted post. quote.quote = the quote inside that, one level deeper.
+    quote = obj.get("quoted")
+    if isinstance(quote, dict) and not quote.get("url") and parent_tweet_id:
+        enrich_quote_from_provider(quote, parent_tweet_id)
+    if isinstance(quote, dict):
         qid = ""
-        qm = re.search(r"/status/(\d+)", obj["quoted"].get("url") or "")
+        qm = re.search(r"/status/(\d+)", quote.get("url") or "")
         if qm:
             qid = qm.group(1)
-        enrich_post(obj["quoted"], qid or parent_tweet_id)
-
-
-def enrich_media_from_provider(obj: dict) -> None:
-    """Fill missing media URLs from the public provider. Duration prefers the provider
-    when available (DOM scrape is unreliable). Other fields only fill gaps.
-    Recurses into quoted.
-    """
-    if not obj or not isinstance(obj, dict):
-        return
-
-    url = obj.get("url") or ""
-    m = re.search(r"/status/(\d+)", url)
-    tweet_id = m.group(1) if m else None
-
-    # Never fill media for an article preview object
-    if obj.get("article_preview"):
-        obj["image_urls"] = []
-        obj["card"] = None
-        return
-
-    if tweet_id:
-        syn = fetch_public_post(tweet_id)
-        if syn:
-            syn_post = post_from_provider(syn)
-            if syn_post:
-                # Gaps only for media URLs and video flag
-                if not obj.get("image_urls") and syn_post.get("image_urls"):
-                    obj["image_urls"] = syn_post["image_urls"]
-                thumb = obj.get("video_thumb_url")
-                if not (isinstance(thumb, str) and thumb.startswith("http")) and syn_post.get("video_thumb_url"):
-                    obj["video_thumb_url"] = syn_post["video_thumb_url"]
-                if not obj.get("has_video") and syn_post.get("has_video"):
-                    obj["has_video"] = True
-                # Duration: provider wins over DOM scrape
-                if syn_post.get("video_duration") is not None:
-                    obj["video_duration"] = syn_post["video_duration"]
-
-    # Recurse into nested quote
-    if isinstance(obj.get("quoted"), dict):
-        enrich_media_from_provider(obj["quoted"])
+        enrich_post(quote, qid or parent_tweet_id)
 
 
 def build_ancestors(tweet_id: str, client_map: dict) -> tuple[list[dict], bool]:
@@ -1318,6 +1344,17 @@ def enrich_quote_from_provider(quoted: dict, main_tweet_id: str) -> None:
     screen = user.get("screen_name") or ""
     if qid and screen:
         quoted["url"] = f"https://x.com/{screen}/status/{qid}"
+    details = qt.get("mediaDetails") or []
+    for m in details:
+        if isinstance(m, dict) and (m.get("type") or "").lower() == "video":
+            quoted["has_video"] = True
+            variants = ((m.get("video_info") or {}).get("variants") or [])
+            if variants and isinstance(variants[0], dict) and variants[0].get("url"):
+                quoted["direct_video_url"] = variants[0]["url"]
+            break
+    nested = qt.get("quoted")
+    if isinstance(nested, dict) and nested.get("has_video") and not quoted.get("quoted"):
+        quoted["quoted"] = nested
     if not quoted.get("text") and qt.get("text"):
         quoted["text"] = qt["text"]
     if not quoted.get("username") and screen:
@@ -1586,7 +1623,7 @@ def archive_post():
             if qpost:
                 main_post["quoted"] = qpost
 
-    # Single enrichment pass
+    # One enrichment pass: provider fetch, gaps, article preview, and quote.quote.
     enrich_post(main_post, tweet_id)
     for anc in ancestors:
         anc_id = ""
@@ -1595,46 +1632,13 @@ def archive_post():
             anc_id = am.group(1)
         enrich_post(anc, anc_id or tweet_id)
 
-    # Authoritative article pass: the public provider decides what is an article.
-    # Force article_preview on quoted/ancestors, and strip covers from the main post.
     main_syn = fetch_public_post(tweet_id)
-
-    # Counts: the public provider is immune to liked/reposted button state. Views stay DOM-only.
     counts = counts_from_provider(main_syn, main_post)
     main_post["likes"] = counts["likes"]
     main_post["reposts"] = counts["reposts"]
     main_post["replies"] = counts["replies"]
-
-    # Timeline article: the main post itself is an article (archived from timeline, not article page).
-    # Give it the same preview treatment as a reply parent.
     if main_syn and isinstance(main_syn.get("article"), dict):
-        apply_article_preview(main_post, main_syn)
         main_post["is_timeline_article"] = True
-
-    if main_syn and isinstance(main_syn.get("quoted_tweet"), dict):
-        qt = main_syn["quoted_tweet"]
-        if isinstance(qt.get("article"), dict):
-            # Ensure we have a quoted object and force the preview onto it
-            if not isinstance(main_post.get("quoted"), dict):
-                qpost = post_from_provider(qt)
-                if qpost:
-                    main_post["quoted"] = qpost
-            if isinstance(main_post.get("quoted"), dict):
-                apply_article_preview(main_post["quoted"], qt)
-                main_post["card"] = None
-
-    # Ancestors: if any is an article, force the preview
-    for anc in ancestors:
-        if not isinstance(anc, dict):
-            continue
-        aid = ""
-        am = re.search(r"/status/(\d+)", anc.get("url") or "")
-        if am:
-            aid = am.group(1)
-        if aid:
-            asyn = fetch_public_post(aid)
-            if asyn and isinstance(asyn.get("article"), dict):
-                apply_article_preview(anc, asyn)
 
     # Strip article covers from the main post (by media id, not full URL)
     def media_id(u):
@@ -1669,12 +1673,6 @@ def archive_post():
         # It's a reply and the quoted thing is an article — treat as parent
         ancestors.insert(0, q)
         main_post["quoted"] = None
-
-    # Unified media-gap fill (images, video thumbs, has_video) before localization
-    enrich_media_from_provider(main_post)
-    for anc in ancestors:
-        if isinstance(anc, dict):
-            enrich_media_from_provider(anc)
 
     minimal = bool(data.get("minimal"))
     size = "small" if minimal else "orig"
@@ -1782,8 +1780,7 @@ def archive_post():
     unavailable_json = json.dumps(unavailable) if unavailable else None
     archived_at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
-    conn = sqlite3.connect(db_path(year), timeout=30)
-    conn.execute("PRAGMA foreign_keys = ON")
+    conn = get_db(year)
     c = conn.cursor()
 
     # Snapshot profile on the post; refresh it on re-archive
@@ -1854,9 +1851,26 @@ def archive_post():
         )
         new_files.add(fname)
 
-    # Clean up files that are no longer referenced by any post
-    # (handles text-only re-archive and any other media reduction)
+    # Candidates: this post's refs, plus deterministic video names for this
+    # post and its quotes. A video file is named vid_<id>.mp4 even if an
+    # older save never wrote the ref.
+    def add_video_candidate(obj):
+        if not isinstance(obj, dict):
+            return
+        m = re.search(r"/status/(\d+)", obj.get("url") or "")
+        if m:
+            old_files.add(f"vid_{m.group(1)}.mp4")
+        if isinstance(obj.get("quoted"), dict):
+            add_video_candidate(obj["quoted"])
+    add_video_candidate(main_post)
+    for anc in ancestors:
+        add_video_candidate(anc)
+
+    # One rule: delete a candidate that nothing still references.
     delete_unreferenced_media(year, old_files - new_files, conn)
+
+    # A successful re-archive clears a stale count-update failure.
+    set_note_line(conn, tweet_id, "Count update failed", False)
 
     conn.commit()
     conn.close()
@@ -2042,7 +2056,7 @@ def delete_preview(year, tweet_id):
     if not os.path.exists(db_path(year)):
         return jsonify({"error": "not found"}), 404
     ensure_db(year)
-    conn = sqlite3.connect(db_path(year), timeout=30)
+    conn = get_db(year)
     c = conn.cursor()
     # Files referenced only by this post
     rows = c.execute(
@@ -2074,8 +2088,7 @@ def delete_post(year, tweet_id):
     if not os.path.exists(db_path(year)):
         return jsonify({"error": "not found"}), 404
     ensure_db(year)
-    conn = sqlite3.connect(db_path(year), timeout=30)
-    conn.execute("PRAGMA foreign_keys = ON")
+    conn = get_db(year)
     c = conn.cursor()
 
     # Candidates: files referenced by this post
@@ -2153,7 +2166,7 @@ def edit_post(year, tweet_id):
     ensure_db(year)
     data = request.get_json(silent=True) or {}
     new_text = data.get("text", "")
-    conn = sqlite3.connect(db_path(year), timeout=30)
+    conn = get_db(year)
     conn.execute("UPDATE posts SET text = ? WHERE tweet_id = ?", (new_text, tweet_id))
     conn.commit()
     conn.close()
