@@ -14,7 +14,24 @@
   }
   .controls button { cursor:pointer; }
   .container { max-width:600px; margin:0 auto; padding:0 0 40px 0; }
-  .post { border-bottom:1px solid #eff3f4; }
+  .post { border-bottom:1px solid #eff3f4; position:relative; }
+  .post-main { }
+  .archival-note {
+    position: absolute;
+    left: calc(100% + 12px);
+    top: 12px;
+    width: 148px;
+    padding: 8px 10px;
+    background: #f7f9f9;
+    border: 1px solid #eff3f4;
+    border-radius: 12px;
+    color: #536471;
+    font-size: 12px;
+    line-height: 1.4;
+    white-space: pre-wrap;
+    word-wrap: break-word;
+  }
+  .archival-note strong { color:#0f1419; font-weight:600; display:block; margin-bottom:4px; }
   .post-content { display:flex; padding:12px 12px 12px 12px; }
   .avatar { width:40px; height:40px; border-radius:50%; margin-right:10px; flex-shrink:0; background:#eff3f4; object-fit:cover; position:relative; z-index:2; }
   .body { flex:1; min-width:0; }
@@ -683,11 +700,19 @@ function renderPost(p) {
   const minimalHtml = p.minimal
     ? `<span class="archived-label" title="Saved with thumbnails only">minimal</span>`
     : '';
-  const chainHtml = p.chain_incomplete
-    ? `<span class="archived-label" title="Reply chain may be incomplete (sensitive media, protected account, deleted post, or provider error)">incomplete chain</span>`
-    : '';
   const articleHtml = p.is_article
     ? `<span class="archived-label" title="Full X Article body">article</span>`
+    : '';
+  // incomplete-chain display (isolated). Remove this function and its call to drop the feature.
+  function parentMissingLine(p) {
+    return p.chain_incomplete ? 'Parent missing' : '';
+  }
+  const noteLines = [];
+  const missing = parentMissingLine(p);
+  if (missing) noteLines.push(missing);
+  if (p.archival_note) noteLines.push(p.archival_note);
+  const noteHtml = noteLines.length
+    ? `<div class="archival-note"><strong>Note</strong>${escapeHtml(noteLines.join('\n'))}</div>`
     : '';
   const avatar = p.avatar_path
     ? `<img class="avatar" src="${p.avatar_path}" alt="">`
@@ -732,7 +757,6 @@ function renderPost(p) {
           <button onclick="showEdit('${p.tweet_id}')">Edit</button>
           <button onclick="del('${p.tweet_id}')">Delete</button>
           ${minimalHtml}
-          ${chainHtml}
           ${articleHtml}
           ${archivedHtml}
         </div>
@@ -740,16 +764,34 @@ function renderPost(p) {
     </div>`;
 
   if (!hasChain) {
-    return `<div class="post" id="post-${p.tweet_id}">${mainBlock}</div>`;
+    return `<div class="post" id="post-${p.tweet_id}"><div class="post-main">${mainBlock}</div>${noteHtml}</div>`;
   }
 
   return `
   <div class="post" id="post-${p.tweet_id}">
-    <div class="thread-set">
-      ${ancestorsHtml}
-      ${mainBlock}
+    <div class="post-main">
+      <div class="thread-set">
+        ${ancestorsHtml}
+        ${mainBlock}
+      </div>
     </div>
+    ${noteHtml}
   </div>`;
+}
+
+function showNoteLine(id, line) {
+  const post = document.getElementById('post-' + id);
+  if (!post || !line) return;
+  let box = post.querySelector('.archival-note');
+  if (!box) {
+    box = document.createElement('div');
+    box.className = 'archival-note';
+    box.innerHTML = '<strong>Note</strong>';
+    post.appendChild(box);
+  }
+  if (!box.textContent.includes(line)) {
+    box.appendChild(document.createTextNode('\n' + line));
+  }
 }
 
 // Isolated: update engagement counts via the public provider only
@@ -785,6 +827,7 @@ async function updateCounts(id) {
       setTimeout(() => { btn.innerText = original; btn.disabled = false; }, 1500);
     } else {
       btn.innerText = '✗';
+      if (data.error === 'public provider unavailable') showNoteLine(id, 'Count update failed');
       alert(data.error || 'Update failed');
       setTimeout(() => { btn.innerText = original; btn.disabled = false; }, 2000);
     }

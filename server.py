@@ -168,9 +168,11 @@ def ensure_db(year: str) -> None:
         ("translated_from", "TEXT"),
         ("minimal", "INTEGER DEFAULT 0"),
         ("video_duration", "INTEGER"),
+        # incomplete-chain (isolated). Column can be dropped with the feature.
         ("chain_incomplete", "INTEGER DEFAULT 0"),
         ("is_article", "INTEGER DEFAULT 0"),
         ("article_preview_json", "TEXT"),
+        ("archival_note", "TEXT"),
     ):
         if col not in post_cols:
             c.execute(f"ALTER TABLE posts ADD COLUMN {col} {decl}")
@@ -811,6 +813,13 @@ def update_counts(year, tweet_id):
                 counts[tid] = got
 
         if tweet_id not in counts:
+            row = c.execute("SELECT archival_note FROM posts WHERE tweet_id = ?", (tweet_id,)).fetchone()
+            existing = (row["archival_note"] or "") if row else ""
+            line = "Count update failed"
+            if line not in existing.splitlines():
+                note = (existing + "\n" + line).strip() if existing else line
+                c.execute("UPDATE posts SET archival_note = ? WHERE tweet_id = ?", (note, tweet_id))
+                conn.commit()
             conn.close()
             return jsonify({"error": "public provider unavailable"}), 502
 
@@ -1547,6 +1556,7 @@ def archive_post():
         visible_posts = {}
 
     # Public provider owns the chain; client data wins completely for any ID it has.
+    # incomplete-chain (isolated): flag only, display is "Parent missing" in the note.
     ancestors, chain_incomplete = build_ancestors(tweet_id, visible_posts)
 
     # Main post always comes from the client (DOM fidelity for text, notes, etc.).
@@ -1957,7 +1967,9 @@ def api_posts():
                 "original_text": row["original_text"] or "",
                 "translated_from": row["translated_from"] or "",
                 "minimal": bool(row["minimal"] if "minimal" in row.keys() else 0),
+                # incomplete-chain (isolated). UI maps this to "Parent missing".
                 "chain_incomplete": bool(row["chain_incomplete"] if "chain_incomplete" in row.keys() else 0),
+                "archival_note": row["archival_note"] if "archival_note" in row.keys() else "",
                 "is_article": bool(row["is_article"] if "is_article" in row.keys() else 0),
                 "video_duration": row["video_duration"] if "video_duration" in row.keys() else None,
                 "replies": row["replies"] or 0,
