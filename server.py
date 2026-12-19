@@ -767,6 +767,25 @@ def fetch_one_counts(tweet_id: str) -> dict | None:
         return None
 
 
+def set_note_line(conn, tweet_id: str, line: str, present: bool) -> None:
+    """Add or remove one line of archival_note. Other lines are left as-is.
+    Stores NULL when nothing remains.
+    """
+    if not line:
+        return
+    row = conn.execute("SELECT archival_note FROM posts WHERE tweet_id = ?", (tweet_id,)).fetchone()
+    if not row:
+        return
+    lines = [ln for ln in (row["archival_note"] or "").splitlines() if ln.strip()]
+    if present:
+        if line not in lines:
+            lines.append(line)
+    else:
+        lines = [ln for ln in lines if ln != line]
+    note = "\n".join(lines) if lines else None
+    conn.execute("UPDATE posts SET archival_note = ? WHERE tweet_id = ?", (note, tweet_id))
+
+
 @app.route("/update-counts/<year>/<tweet_id>", methods=["POST"])
 def update_counts(year, tweet_id):
     """Refresh counts for an archived post and every post in its stored chain.
@@ -813,13 +832,8 @@ def update_counts(year, tweet_id):
                 counts[tid] = got
 
         if tweet_id not in counts:
-            row = c.execute("SELECT archival_note FROM posts WHERE tweet_id = ?", (tweet_id,)).fetchone()
-            existing = (row["archival_note"] or "") if row else ""
-            line = "Count update failed"
-            if line not in existing.splitlines():
-                note = (existing + "\n" + line).strip() if existing else line
-                c.execute("UPDATE posts SET archival_note = ? WHERE tweet_id = ?", (note, tweet_id))
-                conn.commit()
+            set_note_line(conn, tweet_id, "Count update failed", True)
+            conn.commit()
             conn.close()
             return jsonify({"error": "public provider unavailable"}), 502
 
@@ -865,6 +879,7 @@ def update_counts(year, tweet_id):
             c.execute("UPDATE posts SET ancestors_json = ? WHERE tweet_id = ?",
                       (json.dumps(ancs), tweet_id))
 
+        set_note_line(conn, tweet_id, "Count update failed", False)
         conn.commit()
         conn.close()
     except Exception as e:

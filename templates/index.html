@@ -794,6 +794,20 @@ function showNoteLine(id, line) {
   }
 }
 
+function hideNoteLine(id, line) {
+  const post = document.getElementById('post-' + id);
+  if (!post || !line) return;
+  const box = post.querySelector('.archival-note');
+  if (!box) return;
+  const text = box.textContent.replace(/^Note/, '').split('\n').map(s => s.trim()).filter(s => s && s !== line);
+  if (!text.length) {
+    box.remove();
+    return;
+  }
+  box.innerHTML = '<strong>Note</strong>';
+  box.appendChild(document.createTextNode('\n' + text.join('\n')));
+}
+
 // Isolated: update engagement counts via the public provider only
 async function updateCounts(id) {
   const btn = event.target;
@@ -824,6 +838,7 @@ async function updateCounts(id) {
         });
       }
       btn.innerText = '✓';
+      hideNoteLine(id, 'Count update failed');
       setTimeout(() => { btn.innerText = original; btn.disabled = false; }, 1500);
     } else {
       btn.innerText = '✗';
