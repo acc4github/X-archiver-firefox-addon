@@ -155,7 +155,7 @@
   .poll-pct { font-weight:700; }
   #sentinel { height:40px; }
   .loading { text-align:center; color:#536471; padding:12px; }
-</style>
+.reply-context{color:#71767b;font-size:13px;margin:2px 0 4px;}</style>
 </head>
 <body>
 <div class="header">
@@ -338,15 +338,16 @@ function renderPoll(poll) {
 }
 
 function renderCard(card) {
-  if (!card || (!card.title && !card.url)) return '';
-  const img = card.image ? `<img src="${escapeHtml(card.image)}" alt="">` : '';
+  if (!card || (!card.title && !card.url && !card.image)) return '';
+  const img = card.image
+    ? `<img src="${escapeHtml(card.image)}" alt="" style="width:100%;height:160px;object-fit:cover;border-radius:12px;margin-bottom:8px;">`
+    : '';
   return `
-    <div class="card">
+    <div class="card" style="display:block;">
       ${img}
-      <div>
-        <div class="card-title">${escapeHtml(card.title || '')}</div>
-        <div class="card-url">${escapeHtml(card.url || '')}</div>
-      </div>
+      <div class="card-title">${escapeHtml(card.title || '')}</div>
+      ${card.description ? `<div class="card-url">${escapeHtml(card.description)}</div>` : ''}
+      ${card.url ? `<div class="card-url">${escapeHtml(card.url)}</div>` : ''}
     </div>`;
 }
 
@@ -436,12 +437,13 @@ function renderQuote(q, depth = 0, parentId = '') {
         ${renderAffiliateBadges(q.affiliate_badges)}
         <span class="handle" style="line-height:1;">@${escapeHtml(q.username || '')}</span>
       </div>
+      ${q.replying_to ? `<div class="reply-context">Replying to @${escapeHtml(q.replying_to)}</div>` : ''}
       ${renderTranslationNote(q, tid)}
       <div class="text" id="text-${tid}">${escapeHtml(text)}</div>
       ${renderPoll(q.poll)}
       ${renderCard(q.card)}
       ${renderNote(q.note)}
-      ${imgs}
+      ${q.card && q.card.image ? '' : imgs}
       ${video}
       ${renderTombstone(q.unavailable)}
       ${nested}
@@ -478,9 +480,10 @@ function renderAncestor(a, parentId = '') {
           <span class="handle">@${escapeHtml(a.username || '')}</span>
           ${timeHtml}
         </div>
+        ${a.replying_to ? `<div class="reply-context">Replying to @${escapeHtml(a.replying_to)}</div>` : ''}
         ${renderTranslationNote(a, tid)}
         <div class="text" id="text-${tid}">${escapeHtml(a.text || '')}</div>
-        ${imgs}
+        ${a.card && a.card.image ? '' : imgs}
         ${video}
         ${renderPoll(a.poll)}
         ${renderCard(a.card)}
@@ -574,6 +577,9 @@ function renderArticle(a) {
   const avatar = a.avatar_path
     ? `<img class="avatar" src="${a.avatar_path}" alt="">`
     : `<div class="avatar"></div>`;
+  const cover = a.cover_path
+    ? `<div class="media m1" style="margin-bottom:8px;"><img src="${escapeHtml(a.cover_path)}" alt=""></div>`
+    : '';
   const blocks = (a.content || []).map(b => {
     if (b.type === 'image') return `<div class="media m1"><img src="${escapeHtml(b.url)}" alt=""></div>`;
     if (b.type === 'video') {
@@ -612,6 +618,7 @@ function renderArticle(a) {
             <a class="time" href="${escapeHtml(a.url)}" target="_blank">${time}</a>
           </div>
           <div id="article-body-${a.tweet_id}">
+            ${cover}
             <div class="text" style="font-weight:700;font-size:18px;">${escapeHtml(a.title || '')}</div>
             ${blocks}
           </div>
@@ -732,6 +739,7 @@ function renderPost(p) {
           <span class="handle">@${escapeHtml(p.username)}</span>
           ${timeHtml}
         </div>
+        ${p.replying_to ? `<div class="reply-context">Replying to @${escapeHtml(p.replying_to)}</div>` : ''}
         ${renderTranslationNote(p, 'main-' + p.tweet_id)}
         <div class="text" id="text-main-${p.tweet_id}">${escapeHtml(p.text)}</div>
         <div class="edit-box" id="edit-${p.tweet_id}">
@@ -739,7 +747,7 @@ function renderPost(p) {
           <button onclick="saveEdit('${p.tweet_id}')">Save</button>
           <button onclick="cancelEdit('${p.tweet_id}')">Cancel</button>
         </div>
-        ${renderMedia(p.media, p.video_duration)}
+        ${p.card && p.card.image ? '' : renderMedia(p.media, p.video_duration)}
         ${renderPoll(p.poll)}
         ${renderCard(p.card)}
         ${renderNote(p.note)}

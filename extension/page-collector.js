@@ -1,6 +1,6 @@
 // page-collector.js — runs in the page (MAIN) world
 // Passive only: intercepts GraphQL responses the page already made
-// and exposes views + parent hints to the content script.
+// and exposes views, parent hints, and tombstone messages to the content script.
 // No active requests.
 
 (function () {
@@ -39,6 +39,20 @@
                     obj.note_tweet.note_tweet_results.result.text) ||
                    legacy.full_text || obj.text || '';
 
+      // Structured tombstone message only. Never treat a normal tweet's .text as a tombstone.
+      function tombstoneText(o) {
+        if (!o || typeof o !== 'object') return '';
+        const isTomb = (o.__typename && /tombstone/i.test(o.__typename)) || o.tombstone;
+        if (!isTomb) return '';
+        const t = o.tombstone || o;
+        const rich = t.richText || t.rich_text;
+        if (rich && typeof rich === 'object' && typeof rich.text === 'string') return rich.text.trim();
+        if (typeof t.text === 'string') return t.text.trim();
+        if (typeof o.tombstoneText === 'string') return o.tombstoneText.trim();
+        return '';
+      }
+      const tombstone = tombstoneText(obj) || tombstoneText(obj.tombstone);
+
       const entry = {
         id,
         views,
@@ -50,10 +64,11 @@
         replies: legacy.reply_count || 0,
         quotes: legacy.quote_count || 0,
         isReply: !!parentId,
+        tombstone: tombstone || null,
       };
 
       const existing = cache.get(id);
-      if (!existing || (views > 0 && !existing.views) || (parentId && !existing.parentId)) {
+      if (!existing || (views > 0 && !existing.views) || (parentId && !existing.parentId) || (tombstone && !existing.tombstone)) {
         cache.set(id, { ...(existing || {}), ...entry });
       }
     }

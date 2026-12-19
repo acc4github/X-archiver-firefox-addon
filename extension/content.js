@@ -415,18 +415,16 @@ function extractTranslationInfo(root, excludeContainers = []) {
 
   // Reliable signal: X's own translation controls (not author text).
   const control = Array.from(root.querySelectorAll(
-    '[aria-label="Show original"], [aria-label="About automatic translation"]'
+    '[aria-label="Show original"], [aria-label="About automatic translation"], [aria-label*="original" i]'
   )).find(el => !isExcluded(el));
-  if (!control) return null;
-
-  // Optional language hint from a nearby "translated from" label, only after the control confirms it.
-  let lang = 'unknown';
-  const label = Array.from(root.querySelectorAll('span, div, a'))
+  const label = Array.from(root.querySelectorAll('span, div, a, button'))
     .find(el => {
       if (isExcluded(el)) return false;
       const t = (el.innerText || el.textContent || '').trim();
-      return /translated from/i.test(t) && t.length < 80;
+      return /translated from|show original/i.test(t) && t.length < 80;
     });
+  if (!control && !label) return null;
+  let lang = 'unknown';
   if (label) {
     const t = (label.innerText || label.textContent || '').trim();
     const m = t.match(/translated from\s+([^\s·•\n]+)/i);
@@ -489,24 +487,30 @@ function extractCard(root) {
     '[data-testid="card.wrapper"]',
     '[data-testid="card.layoutLarge.media"]',
     '[data-testid="card.layoutSmall.media"]',
-    '[data-testid="card.layoutLarge.detail"]'
+    '[data-testid="card.layoutLarge.detail"]',
+    '[data-testid="articleCard"]',
+    '[data-testid="articlePreview"]'
   );
 
   for (const card of candidates) {
     if (card.closest('[data-testid="poll"], [data-testid="pollResults"], [role="radiogroup"]')) continue;
     if (card.querySelector('[role="radio"], [data-testid^="pollOption"]')) continue;
 
-    const texts = Array.from(card.querySelectorAll('span, div, strong'))
-      .map(el => (el.innerText || '').trim())
-      .filter(t => t && t.length > 10 && t.length < 180 && !/^https?:\/\//.test(t) && !/t\.co\//.test(t) && !/^\d+$/.test(t));
-    // Prefer the longest plausible headline
-    texts.sort((a, b) => b.length - a.length);
-    const title = texts[0] || '';
+    // Prefer the detail block's own text; fall back to the first non-trivial span.
+    const detail = card.querySelector('[data-testid="card.layoutLarge.detail"], [data-testid="card.layoutSmall.detail"]');
+    let title = detail ? (detail.innerText || '').trim().split('\n')[0] : '';
+    if (!title) {
+      const span = Array.from(card.querySelectorAll('span, strong')).find(el => {
+        const t = (el.innerText || '').trim();
+        return t && !/^https?:\/\//.test(t) && !/t\.co\//.test(t);
+      });
+      title = span ? (span.innerText || '').trim() : '';
+    }
     const link = card.querySelector('a[href]') || (card.tagName === 'A' ? card : null);
     const url = link ? link.href : '';
     const image = card.querySelector('img') ? card.querySelector('img').src : '';
 
-    if ((!title && !url) || /%/.test(title)) continue;
+    if (!title && !url) continue;
     if (url && /\/status\/\d+/.test(url) && !url.includes('t.co')) continue;
 
     return { title: title || '', url, image };
@@ -525,11 +529,7 @@ function extractNote(root) {
 /** Collect note body text, skipping rating/action controls that X injects into the same container. */
 function collectNoteText(root) {
   if (!root) return '';
-  const isControl = (el) => {
-    if (el.tagName === 'BUTTON' || el.getAttribute('role') === 'button') return true;
-    const t = (el.innerText || el.textContent || '').trim();
-    return /^(edit|rate|you rated as helpful|you rated as not helpful|you rated this (note|context) as helpful)$/i.test(t);
-  };
+  const isControl = (el) => el.tagName === 'BUTTON' || el.getAttribute('role') === 'button';
   let out = '';
   const walk = (node) => {
     for (const child of node.childNodes) {
@@ -651,33 +651,32 @@ const UNAVAILABLE_PATTERNS = [
   /this\s+video\s+has\s+been\s+deleted/i,
   /this\s+media\s+could\s+not\s+be\s+played/i,
   /this\s+video\s+is\s+unavailable/i,
-  /this\s+media\s+is\s+not\s+available/i
+  /this\s+media\s+is\s+not\s+available/i,
+  /visibility\s+limited/i
 ];
 
-function detectUnavailable(root) {
+function detectUnavailable(root, excludeContainers = []) {
   if (!root) return null;
+  const isExcluded = (el) => excludeContainers.some(ex => ex && ex.contains(el));
 
-  const candidates = [
-    root.querySelector('[data-testid*="tombstone"]'),
-    root.querySelector('[data-testid*="unavailable"]'),
-    root.querySelector('[aria-label*="unavailable" i]'),
-    root.querySelector('[aria-label*="deleted" i]'),
-    ...Array.from(root.querySelectorAll('div, span, p')).filter(el => {
-      const t = (el.innerText || '').trim();
-      return t.length > 10 && t.length < 200 && UNAVAILABLE_PATTERNS.some(re => re.test(t));
-    })
-  ].filter(Boolean);
+  function clean(el) {
+    return ((el && (el.innerText || el.textContent)) || '').replace(/\s+/g, ' ').trim();
+  }
+  function matches(t) {
+    return !!t && UNAVAILABLE_PATTERNS.some(re => re.test(t));
+  }
+  // Leaf-ish: no element children, or only inline formatting.
+  function isLeafish(el) {
+    return !Array.from(el.children).some(c => !/^(SPAN|A|STRONG|EM|B|I|BR)$/i.test(c.tagName));
+  }
 
-  const textSource = candidates[0] || root;
-  const text = (textSource.innerText || textSource.textContent || '').trim();
-  if (!text) return null;
-
-  for (const re of UNAVAILABLE_PATTERNS) {
-    if (re.test(text)) {
-      const m = text.match(re);
-      const reason = (m ? m[0] : text).replace(/\s+/g, ' ').trim();
-      return { unavailable: true, reason };
-    }
+  // Smallest element whose own text is a tombstone message, outside excluded
+  // containers (quote containers). Ownership is decided later by tweet ID.
+  const leaves = Array.from(root.querySelectorAll('span, div, p, a'))
+    .filter(el => isLeafish(el) && !isExcluded(el));
+  for (const el of leaves) {
+    const t = clean(el);
+    if (matches(t)) return { unavailable: true, reason: t };
   }
   return null;
 }
@@ -710,6 +709,8 @@ function getQuoteContainers(root) {
   const explicit = Array.from(root.querySelectorAll('[data-testid="quoteTweet"]'));
   // Also accept role=link quotes that contain media even when tweetText is absent
   // (pure-image / pure-video quotes often hide or omit the text node).
+  // role=link only for pure-media quotes that omit tweetText. Tombstone
+  // ownership is by ID on the server, so no tombstone heuristic here.
   const roleLinks = Array.from(root.querySelectorAll('div[role="link"]'))
     .filter(el => {
       if (el === root || !root.contains(el)) return false;
@@ -740,6 +741,10 @@ function buildPostObject(root, exclude, extras = {}) {
     .find(el => !exclude.some(ex => ex && ex.contains(el)));
   let text = textEl ? collectTextWithEmoji(textEl) : '';
   if (isMangledQuoteLink(text)) text = '';
+  // Drop X interstitial / follow-gate placeholders. They are not the post.
+  if (/^(click to follow\b|show$|content warning\b|sensitive content\b)/i.test(text.trim())) {
+    text = '';
+  }
 
   return {
     url: extras.url || '',
@@ -765,7 +770,7 @@ function buildPostObject(root, exclude, extras = {}) {
     card: extractCard(root),
     note: extractNote(root),
     community_note: extractCommunityNote(root, exclude),
-    unavailable: detectUnavailable(root),
+    unavailable: detectUnavailable(root, exclude),
     translated_from: translation ? translation.translated_from : '',
     original_text: ''
   };
@@ -911,12 +916,41 @@ function extractArticleContent() {
     result.previewText = firstText ? firstText.text.slice(0, 240) : '';
   }
 
-  // Cover
-  const coverImg = document.querySelector('[data-testid="twitterArticleReadView"] img[src*="pbs.twimg.com/media"]')
-                || document.querySelector('[data-testid="twitterArticleReadView"] [data-testid="tweetPhoto"] img');
-  if (coverImg) {
-    result.coverUrl = coverImg.src || coverImg.getAttribute('src') || '';
+  // Cover: banner above the body. X often paints it as a background-image.
+  function bgUrl(el) {
+    if (!el) return '';
+    const bg = (el.style && el.style.backgroundImage) || '';
+    const m = bg.match(/url\(["']?(https?:[^"')]+)/);
+    if (m) return m[1];
+    try {
+      const computed = getComputedStyle(el).backgroundImage || '';
+      const cm = computed.match(/url\(["']?(https?:[^"')]+)/);
+      if (cm) return cm[1];
+    } catch (e) {}
+    return '';
   }
+  let coverUrl = '';
+  const coverEl = document.querySelector('[data-testid="articleCoverImage"]')
+               || document.querySelector('[data-testid="twitterArticleReadView"]')
+               || document.querySelector('[data-testid="twitter-article-title"]')?.previousElementSibling;
+  if (coverEl) {
+    coverUrl = bgUrl(coverEl);
+    if (!coverUrl) {
+      const img = coverEl.querySelector('img[src*="twimg.com"]') || coverEl.querySelector('video');
+      if (img) coverUrl = img.poster || img.src || img.getAttribute('src') || '';
+    }
+  }
+  if (!coverUrl) {
+    const any = document.querySelector('img[src*="amplify_video_thumb"], img[src*="pbs.twimg.com/media"]');
+    if (any && any.closest('[data-testid="twitterArticleReadView"], [data-testid="twitter-article-title"]') === null) {
+      // only accept a banner that sits above the title
+      const title = document.querySelector('[data-testid="twitter-article-title"]');
+      if (title && any.compareDocumentPosition(title) & Node.DOCUMENT_POSITION_FOLLOWING) {
+        coverUrl = any.src || '';
+      }
+    }
+  }
+  if (coverUrl) result.coverUrl = coverUrl;
 
   return result;
 }

@@ -173,6 +173,7 @@ def ensure_db(year: str) -> None:
         ("is_article", "INTEGER DEFAULT 0"),
         ("article_preview_json", "TEXT"),
         ("archival_note", "TEXT"),
+        ("replying_to", "TEXT"),
     ):
         if col not in post_cols:
             c.execute(f"ALTER TABLE posts ADD COLUMN {col} {decl}")
@@ -377,6 +378,18 @@ def download_file(url: str, timeout: int = 15) -> bytes | None:
 
 
 
+
+def media_id(url: str) -> str:
+    """Stable identifier for a Twimg media file, ignoring size/format query params.
+    Used to treat name=small / name=orig / different path variants of the same cover as one picture.
+    """
+    if not url or not isinstance(url, str):
+        return ""
+    base = url.split("?")[0]
+    m = re.search(r"/media/([^./?]+)", base)
+    return m.group(1) if m else base
+
+
 def media_key(url: str) -> str:
     """Stable 16-char key. Query size/format variants of the same file share one key."""
     base = (url or "").split("?")[0].strip()
@@ -578,6 +591,34 @@ def attach_video_to_obj(obj: dict, year: str, skip: bool = False) -> str | None:
     return None
 
 
+
+def strip_cover_duplicates(obj: dict) -> None:
+    """Remove image_urls entries that are the same media as a card image or article_preview cover.
+    Prevents the dual big+small cover download for article links and quoted articles.
+    """
+    if not isinstance(obj, dict):
+        return
+    cover_ids = set()
+    card = obj.get("card")
+    if isinstance(card, dict) and card.get("image"):
+        mid = media_id(card["image"])
+        if mid:
+            cover_ids.add(mid)
+    ap = obj.get("article_preview")
+    if isinstance(ap, dict) and ap.get("cover"):
+        mid = media_id(ap["cover"])
+        if mid:
+            cover_ids.add(mid)
+    if cover_ids and obj.get("image_urls"):
+        obj["image_urls"] = [
+            u for u in obj["image_urls"]
+            if isinstance(u, str) and media_id(u) not in cover_ids
+        ]
+    # Also recurse into a nested quote so quoted article links are cleaned too
+    if isinstance(obj.get("quoted"), dict):
+        strip_cover_duplicates(obj["quoted"])
+
+
 def localize_object_media(obj: dict, year: str, refs_out: list, owner_kind: str = "quote", size: str = "orig", skip_video: bool = False) -> None:
     """Localize images + videos + thumbnails for a quote/ancestor (and any nested quote).
     Rewrites fields in-place. Records media_refs.
@@ -705,17 +746,26 @@ def fetch_public_post(tweet_id: str) -> dict | None:
         if not isinstance(tweet, dict) or not tweet.get("id"):
             return None
 
-        # Tombstone
+        # Tombstone — keep any message the provider supplied
         if tweet.get("type") == "tombstone":
-            return {"__typename": "TweetTombstone", "id_str": str(tweet_id)}
+            msg = (tweet.get("text") or tweet.get("tombstone_text") or "").strip()
+            return {
+                "__typename": "TweetTombstone",
+                "id_str": str(tweet_id),
+                "tombstone": msg or None,
+            }
 
         author = tweet.get("author") or {}
-        replying = tweet.get("replying_to") or {}
-        parent_id = None
-        if isinstance(replying, dict):
-            parent_id = replying.get("status")
-        elif tweet.get("replying_to_status"):
-            parent_id = tweet.get("replying_to_status")
+        # fxtwitter: replying_to is the handle (string), replying_to_status is the parent id.
+        replying = tweet.get("replying_to")
+        reply_handle = ""
+        if isinstance(replying, str):
+            reply_handle = replying.lstrip("@")
+        elif isinstance(replying, dict):
+            reply_handle = (replying.get("screen_name") or "").lstrip("@")
+        parent_id = tweet.get("replying_to_status") or ""
+        if not parent_id and isinstance(replying, dict):
+            parent_id = replying.get("status") or ""
 
         # Media in the shape post_from_provider already understands
         media_details = []
@@ -773,30 +823,24 @@ def fetch_public_post(tweet_id: str) -> dict | None:
                     if isinstance(v0, dict) and v0.get("url"):
                         quoted["quoted"]["direct_video_url"] = v0["url"]
 
-        return {
-            "id_str": str(tweet.get("id") or tweet_id),
-            "id": str(tweet.get("id") or tweet_id),
-            "text": tweet.get("text") or "",
-            "full_text": tweet.get("text") or "",
-            "created_at": tweet.get("created_at") or "",
-            "favorite_count": tweet.get("likes") or 0,
-            "retweet_count": tweet.get("retweets") or tweet.get("reposts") or 0,
-            "reply_count": tweet.get("replies") or 0,
-            "quote_count": tweet.get("quotes") or 0,
-            "views": tweet.get("views"),  # None when unavailable (older posts)
-            "in_reply_to_status_id_str": str(parent_id) if parent_id else "",
-            "user": {
-                "screen_name": author.get("screen_name") or "",
-                "name": author.get("name") or "",
-                "id_str": str(author.get("id") or ""),
-                "verified": bool((author.get("verification") or {}).get("verified")),
-                "profile_image_url_https": author.get("avatar_url") or "",
-            },
-            "mediaDetails": media_details,
-            "quoted_tweet": quoted,
-            "community_note": tweet.get("community_note"),
-            "is_note_tweet": bool(tweet.get("is_note_tweet")),
+        # Keep the provider object. Add the names the rest of the code already reads.
+        tweet["id_str"] = str(tweet.get("id") or tweet_id)
+        tweet["full_text"] = tweet.get("text") or ""
+        tweet["favorite_count"] = tweet.get("likes") or 0
+        tweet["retweet_count"] = tweet.get("retweets") or tweet.get("reposts") or 0
+        tweet["reply_count"] = tweet.get("replies") or 0
+        tweet["in_reply_to_status_id_str"] = str(parent_id) if parent_id else ""
+        tweet["replying_to"] = reply_handle
+        tweet["user"] = {
+            "screen_name": author.get("screen_name") or "",
+            "name": author.get("name") or "",
+            "id_str": str(author.get("id") or ""),
+            "verified": bool((author.get("verification") or {}).get("verified")),
+            "profile_image_url_https": author.get("avatar_url") or "",
         }
+        tweet["mediaDetails"] = media_details
+        tweet["quoted_tweet"] = quoted
+        return tweet
     except Exception:
         return None
 
@@ -1237,6 +1281,30 @@ def apply_article_preview(obj: dict, raw: dict) -> None:
     obj["card"] = None
     obj["text"] = preview or title
 
+def set_article_card(obj: dict, article: dict) -> None:
+    """One article link: the real cover, title, description. Not a body image, not a second preview."""
+    if not obj or not isinstance(article, dict) or not article.get("title"):
+        return
+    card = obj.get("card") if isinstance(obj.get("card"), dict) else {}
+    cm = article.get("cover_media") or {}
+    mi = cm.get("media_info") or {}
+    image = mi.get("original_img_url") or mi.get("url") or card.get("image") or ""
+    obj["card"] = {
+        "title": article.get("title") or "",
+        "url": card.get("url") or obj.get("url") or "",
+        "image": image,
+        "description": article.get("preview_text") or "",
+    }
+    obj["article_preview"] = None
+    # Drop any body image that is the same picture as the cover (by media id, not exact URL).
+    if image:
+        cid = media_id(image)
+        obj["image_urls"] = [
+            u for u in (obj.get("image_urls") or [])
+            if isinstance(u, str) and media_id(u) != cid
+        ]
+
+
 def enrich_post(obj: dict, parent_tweet_id: str = "") -> None:
     """Fill gaps on a post-like object (main, quote, or ancestor) after construction.
     DOM data is left untouched except for fields where the public provider is preferred
@@ -1250,15 +1318,29 @@ def enrich_post(obj: dict, parent_tweet_id: str = "") -> None:
     tweet_id = m.group(1) if m else None
     syn = fetch_public_post(tweet_id) if tweet_id else None
 
-    # Article preview: if this object is an article, always attach the compact preview
-    # and clear the generic fields that would duplicate images/cards.
     if syn and isinstance(syn.get("article"), dict):
-        apply_article_preview(obj, syn)
+        art = syn["article"]
+        # A real article post gets the preview. A link card only gets title and description.
+        if obj.get("is_article"):
+            apply_article_preview(obj, syn)
+        else:
+            set_article_card(obj, art)
 
     # Original text when the DOM showed a translation indicator
     if obj.get("translated_from") and not obj.get("original_text"):
         if syn and isinstance(syn, dict) and syn.get("text"):
             obj["original_text"] = syn["text"]
+
+    # Reply context is data, not part of the body.
+    if syn and isinstance(syn, dict) and not obj.get("replying_to"):
+        replying = syn.get("replying_to")
+        handle = ""
+        if isinstance(replying, str):
+            handle = replying.lstrip("@")
+        elif isinstance(replying, dict):
+            handle = (replying.get("screen_name") or "").lstrip("@")
+        if handle:
+            obj["replying_to"] = handle
 
     # Fill identity only when the client did not already capture it.
     # Overwriting a quote author from a fetched URL can replace the middle
@@ -1283,7 +1365,7 @@ def enrich_post(obj: dict, parent_tweet_id: str = "") -> None:
 
         # Media gaps from the same fetch. Do not overwrite client media.
         syn_post = post_from_provider(syn)
-        if syn_post and not obj.get("article_preview"):
+        if syn_post and not obj.get("article_preview") and not (isinstance(obj.get("card"), dict) and obj["card"].get("image")):
             if not obj.get("image_urls") and syn_post.get("image_urls"):
                 obj["image_urls"] = syn_post["image_urls"]
             thumb = obj.get("video_thumb_url")
@@ -1305,7 +1387,74 @@ def enrich_post(obj: dict, parent_tweet_id: str = "") -> None:
         qm = re.search(r"/status/(\d+)", quote.get("url") or "")
         if qm:
             qid = qm.group(1)
+        qsyn = fetch_public_post(qid) if qid else None
+        if qsyn:
+            # Translation on the quote itself, or inherited from a translated page.
+            if (quote.get("translated_from") or obj.get("translated_from")) and not quote.get("original_text"):
+                if qsyn.get("text"):
+                    quote["original_text"] = qsyn["text"]
+                    quote["translated_from"] = quote.get("translated_from") or obj.get("translated_from") or "unknown"
+            article = qsyn.get("article")
+            if isinstance(article, dict):
+                set_article_card(quote, article)
         enrich_post(quote, qid or parent_tweet_id)
+
+    # Tombstoned replies: provider text may start with @handle. Strip it here so
+    # quoted and nested tombstones are covered, not only ancestors. Isolated in
+    # strip_reply_prefix; delete that function and this call to remove the behavior.
+    if syn and isinstance(obj.get("unavailable"), dict) and obj["unavailable"].get("unavailable"):
+        body = obj.get("text") or ""
+        if not body or is_tombstone_text(body):
+            body = syn.get("text") or ""
+        obj["text"] = strip_reply_prefix(body, syn)
+
+
+def tombstone_message(raw: dict | None) -> str:
+    """Best tombstone message from a provider result, or empty string."""
+    if not isinstance(raw, dict):
+        return ""
+    t = raw.get("tombstone")
+    if isinstance(t, str) and t.strip():
+        return t.strip()
+    if isinstance(t, dict):
+        for k in ("text", "message", "richText"):
+            v = t.get(k)
+            if isinstance(v, str) and v.strip():
+                return v.strip()
+            if isinstance(v, dict) and isinstance(v.get("text"), str):
+                return v["text"].strip()
+    return ""
+
+
+def is_tombstone_text(text: str) -> bool:
+    if not text:
+        return False
+    return bool(re.search(
+        r"visibility\s+limited|this\s+post\s+is\s+unavailable|this\s+post\s+has\s+been\s+withheld|"
+        r"you.?re\s+unable\s+to\s+view\s+this\s+post|this\s+post\s+was\s+deleted",
+        text, re.I,
+    ))
+
+
+
+def strip_reply_prefix(text: str, raw: dict | None) -> str:
+    """ISOLATED. Provider reply text often starts with @handle.
+
+    Reply context is stored in replying_to and rendered separately, so a
+    matching leading @handle is removed from the body. Delete this function
+    and its call sites to restore provider text verbatim.
+    """
+    if not text or not isinstance(raw, dict):
+        return text or ""
+    replying = raw.get("replying_to")
+    handle = ""
+    if isinstance(replying, str):
+        handle = replying.lstrip("@")
+    elif isinstance(replying, dict):
+        handle = (replying.get("screen_name") or "").lstrip("@")
+    if not handle:
+        return text
+    return re.sub(rf"^@{re.escape(handle)}\s*", "", text, count=1, flags=re.I)
 
 
 def build_ancestors(tweet_id: str, client_map: dict) -> tuple[list[dict], bool]:
@@ -1318,6 +1467,18 @@ def build_ancestors(tweet_id: str, client_map: dict) -> tuple[list[dict], bool]:
         client = client_map.get(aid) if isinstance(client_map, dict) else None
         if isinstance(client, dict) and client.get("url"):
             post = post_from_client(client)
+            # A visibility tombstone is not the post. Keep the warning, use the real body.
+            if is_tombstone_text(post.get("text") or ""):
+                # Provider message if present. Client text only when the client
+                # already sent a dedicated unavailable.reason (from the leaf detector).
+                # Never promote the raw post body to the reason.
+                syn = fetch_public_post(aid)
+                client_unavail = post.get("unavailable") if isinstance(post.get("unavailable"), dict) else {}
+                client_reason = (client_unavail.get("reason") or "").strip()
+                reason = tombstone_message(syn) or client_reason or "Visibility limited"
+                recovered = strip_reply_prefix((syn.get("text") or "") if syn else "", syn)
+                post["text"] = recovered
+                post["unavailable"] = {"unavailable": True, "reason": reason}
         else:
             syn = fetch_public_post(aid)
             post = post_from_provider(syn) if syn else None
@@ -1494,10 +1655,8 @@ def archive_article():
                 content_out.append({"type": "image", "url": local})
                 fname = local.split("/")[-1]
                 media_refs.append((fname, "image", "article", tweet_id))
-                if not cover_path:
-                    cover_path = local
 
-    # Cover fallback
+    # Cover is only a real banner, never the first image inside the article.
     if not cover_path and data.get("cover_url"):
         size = "small" if data.get("minimal") else "orig"
         local = get_shared_image(data["cover_url"], year, size=size)
@@ -1505,12 +1664,25 @@ def archive_article():
             cover_path = local
             fname = local.split("/")[-1]
             media_refs.append((fname, "image", "article", tweet_id))
+    # One fetch for the cover and the counts.
+    syn = fetch_public_post(tweet_id)
+    if not cover_path and syn and isinstance(syn.get("article"), dict):
+        art = syn["article"]
+        cm = art.get("cover_media") or {}
+        mi = cm.get("media_info") or {}
+        cover = mi.get("original_img_url") or mi.get("url") or art.get("cover_image_url") or ""
+        if cover:
+            size = "small" if data.get("minimal") else "orig"
+            local = get_shared_image(cover, year, size=size)
+            if local:
+                cover_path = local
+                fname = local.split("/")[-1]
+                media_refs.append((fname, "image", "article", tweet_id))
 
     preview_text = (data.get("preview_text") or "")[:280]
     title = data.get("title") or ""
 
     # Prefer provider counts (immune to liked/reposted button state). Views stay client-side.
-    syn = fetch_public_post(tweet_id)
     counts = counts_from_provider(syn, {
         "likes": data.get("likes") or 0,
         "reposts": data.get("reposts") or 0,
@@ -1589,6 +1761,49 @@ def archive_article():
         conn.close()
 
 
+
+def ensure_quoted(post: dict, tweet_id: str, depth: int = 0) -> None:
+    """Recover a missing quote, then assign tombstones by tweet ID.
+
+    The client only extracts candidate text. This function decides ownership:
+    the quoted ID's tombstone goes on the quote, the post's own on the post.
+    Both can be set. A client tombstone is moved to the quote only when the
+    post's own ID is not a tombstone and its text is not one either.
+    """
+    if not isinstance(post, dict) or not tweet_id:
+        return
+    syn = fetch_public_post(tweet_id)
+    if not post.get("quoted") and syn and isinstance(syn.get("quoted_tweet"), dict):
+        qpost = post_from_provider(syn["quoted_tweet"])
+        if qpost:
+            post["quoted"] = qpost
+    quoted = post.get("quoted")
+    if not isinstance(quoted, dict):
+        return
+    qm = re.search(r"/status/(\d+)", quoted.get("url") or "")
+    qid = qm.group(1) if qm else ""
+    qsyn = fetch_public_post(qid) if qid else None
+    quote_is_tomb = bool(qsyn and (qsyn.get("__typename") == "TweetTombstone" or tombstone_message(qsyn)))
+    main_is_tomb = bool(syn and (syn.get("__typename") == "TweetTombstone" or tombstone_message(syn)))
+    unavail = post.get("unavailable") if isinstance(post.get("unavailable"), dict) else None
+    if quote_is_tomb:
+        reason = tombstone_message(qsyn) or (unavail.get("reason") if unavail else "") or "Visibility limited"
+        quoted["unavailable"] = {"unavailable": True, "reason": reason}
+        body = quoted.get("text") or ""
+        if not body or is_tombstone_text(body):
+            body = (qsyn.get("text") or "") if qsyn else ""
+        quoted["text"] = strip_reply_prefix(body, qsyn)
+        if not main_is_tomb:
+            post["unavailable"] = None
+    elif unavail and unavail.get("unavailable") and not main_is_tomb and not is_tombstone_text(post.get("text") or ""):
+        if not quoted.get("unavailable"):
+            quoted["unavailable"] = unavail
+        post["unavailable"] = None
+    # One nested level (quote of a quote), same ownership and strip rules.
+    if depth < 1 and qid:
+        ensure_quoted(quoted, qid, depth + 1)
+
+
 @app.route("/archive", methods=["POST"])
 def archive_post():
     data = request.get_json(silent=True)
@@ -1614,14 +1829,16 @@ def archive_post():
     # Main post always comes from the client (DOM fidelity for text, notes, etc.).
     main_post = post_from_client(data)
 
-    # If client sent no quoted object, synthesize one from the parent via the public provider
-    # (covers article quotes that the DOM extractor missed).
-    if not main_post.get("quoted"):
-        syn = fetch_public_post(tweet_id)
-        if syn and isinstance(syn.get("quoted_tweet"), dict):
-            qpost = post_from_provider(syn["quoted_tweet"])
-            if qpost:
-                main_post["quoted"] = qpost
+    # Recover missing quotes and fix tombstone ownership by ID, for the main
+    # post and for every ancestor (so a reply's parent keeps its quote).
+    ensure_quoted(main_post, tweet_id)
+    for anc in ancestors:
+        anc_id = ""
+        am = re.search(r"/status/(\d+)", anc.get("url") or "")
+        if am:
+            anc_id = am.group(1)
+        if anc_id:
+            ensure_quoted(anc, anc_id)
 
     # One enrichment pass: provider fetch, gaps, article preview, and quote.quote.
     enrich_post(main_post, tweet_id)
@@ -1735,6 +1952,10 @@ def archive_post():
                     media_refs.append((fname, "image", "ancestor", "article_preview"))
 
     # Images / videos / thumbs (size and skip_video come from the minimal flag)
+    # Drop cover duplicates so an article link does not store both a small card image and a big body image.
+    strip_cover_duplicates(main_post)
+    for anc in ancestors:
+        strip_cover_duplicates(anc)
     localize_affiliate_badges(main_post, year, media_refs, owner_kind="main")
     if isinstance(main_post.get("quoted"), dict):
         localize_affiliate_badges(main_post["quoted"], year, media_refs, owner_kind="quote")
@@ -1754,6 +1975,15 @@ def archive_post():
     note = main_post.get("note")
     community_note = main_post.get("community_note")
     unavailable = main_post.get("unavailable")
+    # Prefer a structured provider tombstone message when we have one.
+    # Client DOM / GraphQL text remains the fallback.
+    if isinstance(unavailable, dict) and unavailable.get("unavailable"):
+        # Only a real provider tombstone message may override the client reason.
+        # Never use the post body.
+        syn = fetch_public_post(tweet_id)
+        msg = tombstone_message(syn)
+        if msg:
+            unavailable = {**unavailable, "reason": msg}
     verified_type = main_post.get("verified_type") or None
     affiliate_badges = main_post.get("affiliate_badges") or []
 
@@ -1790,8 +2020,9 @@ def archive_post():
           (tweet_id, username, url, timestamp, text, replies, reposts, likes, views,
            quoted_json, poll_json, ancestors_json, affiliate_badges_json, card_json, note_json,
            community_note_json, unavailable_json, archived_at, display_name, verified, verified_type, avatar_path,
-           original_text, translated_from, minimal, video_duration, chain_incomplete, is_article, article_preview_json)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           original_text, translated_from, minimal, video_duration, chain_incomplete, is_article, article_preview_json,
+           replying_to)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(tweet_id) DO UPDATE SET
           username = excluded.username,
           url = excluded.url,
@@ -1820,7 +2051,8 @@ def archive_post():
           video_duration = excluded.video_duration,
           chain_incomplete = excluded.chain_incomplete,
           is_article = excluded.is_article,
-          article_preview_json = excluded.article_preview_json
+          article_preview_json = excluded.article_preview_json,
+          replying_to = excluded.replying_to
         """,
         (tweet_id, username, url, timestamp, text, replies, reposts, likes, views,
          quoted_json, poll_json, ancestors_json, affiliate_badges_json, card_json, note_json,
@@ -1829,17 +2061,20 @@ def archive_post():
          1 if minimal else 0, main_post.get("video_duration"),
          1 if chain_incomplete else 0,
          1 if (data.get("is_article") or main_post.get("is_timeline_article")) else 0,
-         article_preview_json),
+         article_preview_json, main_post.get("replying_to") or None),
     )
 
     # Capture old media files for this post before replacing refs
     old_files = set()
-    for row in c.execute("SELECT file_path FROM media_refs WHERE tweet_id = ?", (tweet_id,)):
+    for row in c.execute(
+        "SELECT file_path FROM media_refs WHERE tweet_id = ? AND owner_kind != 'article'",
+        (tweet_id,),
+    ):
         if row[0]:
             old_files.add(row[0])
 
-    # Replace media_refs for this post so a re-archive reflects the current media
-    c.execute("DELETE FROM media_refs WHERE tweet_id = ?", (tweet_id,))
+    # Replace this post's refs only. Article files belong to the article.
+    c.execute("DELETE FROM media_refs WHERE tweet_id = ? AND owner_kind != 'article'", (tweet_id,))
     now = archived_at
     new_files = set()
     for fname, mtype, okind, okey in media_refs:
@@ -1993,6 +2228,7 @@ def api_posts():
                 "timestamp": row["timestamp"] or "",
                 "archived_at": row["archived_at"] or "",
                 "text": row["text"] or "",
+                "replying_to": row["replying_to"] if "replying_to" in row.keys() else "",
                 "original_text": row["original_text"] or "",
                 "translated_from": row["translated_from"] or "",
                 "minimal": bool(row["minimal"] if "minimal" in row.keys() else 0),
@@ -2062,9 +2298,9 @@ def delete_preview(year, tweet_id):
     rows = c.execute(
         """
         SELECT DISTINCT file_path FROM media_refs
-        WHERE tweet_id = ?
+        WHERE tweet_id = ? AND owner_kind != 'article'
           AND file_path NOT IN (
-            SELECT file_path FROM media_refs WHERE tweet_id != ?
+            SELECT file_path FROM media_refs WHERE tweet_id != ? OR owner_kind = 'article'
           )
         """,
         (tweet_id, tweet_id),
@@ -2093,12 +2329,14 @@ def delete_post(year, tweet_id):
 
     # Candidates: files referenced by this post
     candidates = set()
-    for row in c.execute("SELECT file_path FROM media_refs WHERE tweet_id = ?", (tweet_id,)):
+    for row in c.execute(
+        "SELECT file_path FROM media_refs WHERE tweet_id = ? AND owner_kind != 'article'",
+        (tweet_id,),
+    ):
         if row[0]:
             candidates.add(row[0])
 
-    # Remove the refs
-    c.execute("DELETE FROM media_refs WHERE tweet_id = ?", (tweet_id,))
+    c.execute("DELETE FROM media_refs WHERE tweet_id = ? AND owner_kind != 'article'", (tweet_id,))
 
     deleted = delete_unreferenced_media(year, candidates, conn)
 
