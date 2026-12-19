@@ -449,10 +449,10 @@ function renderAncestor(a, parentId = '') {
     ? `<div class="media m1"><video controls preload="metadata" src="${a.video_url}"></video></div>`
     : (a.video_thumb ? renderQuoteVideo(a) : '');
   const aid = (a.url || '').match(/\/status\/(\d+)/);
-  const nid = aid ? aid[1] : 'x';
+  const nid = aid ? aid[1] : (a.tweet_id || 'x');
   const tid = 'anc-' + (parentId || 'root') + '-' + nid;
   return `
-    <div class="ancestor">
+    <div class="ancestor" data-tweet-id="${nid}">
       ${avatar}
       <div class="body">
         <div class="meta">
@@ -526,8 +526,10 @@ function renderArticleAncestor(a) {
     : '';
   const rawSnippet = preview.snippet || a.text || '';
   const snippet = escapeHtml(rawSnippet) + (rawSnippet ? '...' : '');
+  const aid = (a.url || '').match(/\/status\/(\d+)/);
+  const nid = aid ? aid[1] : (a.tweet_id || 'x');
   return `
-    <div class="ancestor">
+    <div class="ancestor" data-tweet-id="${nid}">
       ${avatar}
       <div class="body">
         <div class="meta">
@@ -682,7 +684,7 @@ function renderPost(p) {
     ? `<span class="archived-label" title="Saved with thumbnails only">minimal</span>`
     : '';
   const chainHtml = p.chain_incomplete
-    ? `<span class="archived-label" title="Reply chain may be incomplete (sensitive media, protected account, deleted post, or syndication error)">incomplete chain</span>`
+    ? `<span class="archived-label" title="Reply chain may be incomplete (sensitive media, protected account, deleted post, or provider error)">incomplete chain</span>`
     : '';
   const articleHtml = p.is_article
     ? `<span class="archived-label" title="Full X Article body">article</span>`
@@ -696,7 +698,7 @@ function renderPost(p) {
   const hasChain = ancestors.length > 0;
 
   const mainBlock = `
-    <div class="${hasChain ? 'main-in-thread' : 'post-content'}">
+    <div class="${hasChain ? 'main-in-thread' : 'post-content'}" data-tweet-id="${p.tweet_id}">
       ${avatar}
       <div class="body">
         <div class="meta">
@@ -723,9 +725,10 @@ function renderPost(p) {
           <span><strong>${p.replies}</strong> Replies</span>
           <span><strong>${p.reposts}</strong> Reposts</span>
           <span><strong>${p.likes}</strong> Likes</span>
-          <span><strong>${p.views}</strong> Views</span>
+          <span><strong>${p.views != null ? p.views : '—'}</strong> Views</span>
         </div>
         <div class="actions">
+          <button onclick="updateCounts('${p.tweet_id}')" title="Update counts from public provider">↻ Update Counts</button>
           <button onclick="showEdit('${p.tweet_id}')">Edit</button>
           <button onclick="del('${p.tweet_id}')">Delete</button>
           ${minimalHtml}
@@ -747,6 +750,49 @@ function renderPost(p) {
       ${mainBlock}
     </div>
   </div>`;
+}
+
+// Isolated: update engagement counts via the public provider only
+async function updateCounts(id) {
+  const btn = event.target;
+  const original = btn.innerText;
+  btn.innerText = '…';
+  btn.disabled = true;
+  try {
+    const year = yearEl.value;
+    if (!year) { alert('No year selected'); btn.innerText = original; btn.disabled = false; return; }
+    const res = await fetch(`/update-counts/${year}/${id}`, { method: 'POST' });
+    const data = await res.json();
+    if (data.ok && data.counts) {
+      const post = document.getElementById(`post-${id}`);
+      if (post && data.counts) {
+        post.querySelectorAll('[data-tweet-id]').forEach(el => {
+          const tid = el.getAttribute('data-tweet-id');
+          if (!tid || !data.counts[tid]) return;
+          const stats = el.querySelector(':scope > .body > .stats') || el.querySelector('.stats');
+          if (!stats) return;
+          const spans = stats.querySelectorAll('span');
+          const c = data.counts[tid];
+          if (spans.length >= 4) {
+            if (c.replies != null) spans[0].innerHTML = `<strong>${c.replies}</strong> Replies`;
+            if (c.reposts != null) spans[1].innerHTML = `<strong>${c.reposts}</strong> Reposts`;
+            if (c.likes != null) spans[2].innerHTML = `<strong>${c.likes}</strong> Likes`;
+            spans[3].innerHTML = c.views != null ? `<strong>${c.views}</strong> Views` : `<strong>—</strong> Views`;
+          }
+        });
+      }
+      btn.innerText = '✓';
+      setTimeout(() => { btn.innerText = original; btn.disabled = false; }, 1500);
+    } else {
+      btn.innerText = '✗';
+      alert(data.error || 'Update failed');
+      setTimeout(() => { btn.innerText = original; btn.disabled = false; }, 2000);
+    }
+  } catch (e) {
+    btn.innerText = '✗';
+    alert('Could not reach server');
+    setTimeout(() => { btn.innerText = original; btn.disabled = false; }, 2000);
+  }
 }
 
 function showEdit(id) {

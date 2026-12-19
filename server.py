@@ -7,7 +7,7 @@ Sections:
   2. Database helpers
   3. Media storage (shared by content hash)
   4. Localization (images, videos, thumbnails for nested objects)
-  5. Syndication helpers (quote URL recovery)
+  5. Public-provider helpers (quote URL recovery)
   6. Routes
   7. Embedded UI
 """
@@ -634,7 +634,7 @@ def localize_object_media(obj: dict, year: str, refs_out: list, owner_kind: str 
             obj["video_duration"] = duration
 
 
-# ---------- 5. Post model & syndication ----------
+# ---------- 5. Post model & public provider ----------
 
 def localize_avatars(obj: dict, year: str, refs_out: list, owner_kind: str) -> None:
     """Localize this object's avatar and its nested quote's avatar."""
@@ -662,35 +662,214 @@ def localize_card_images(obj: dict, year: str, refs_out: list, owner_kind: str) 
         localize_card_images(obj["quoted"], year, refs_out, owner_kind=nested_kind)
 
 
-def fetch_syndication(tweet_id: str) -> dict | None:
-    """Fetch public syndication JSON for a tweet ID. Returns dict or None."""
-    if not tweet_id or not tweet_id.isdigit():
+def fetch_public_post(tweet_id: str) -> dict | None:
+    """Fetch a public post via fxtwitter and return a provider dict the rest of the code understands.
+    This is the single public provider. Swap the implementation here if needed.
+    """
+    if not tweet_id or not str(tweet_id).isdigit():
         return None
-
-    def _get(token: str):
-        url = f"https://cdn.syndication.twimg.com/tweet-result?id={tweet_id}&token={token}&lang=en"
-        try:
-            r = requests.get(url, timeout=15, headers={"User-Agent": "Mozilla/5.0"})
-            if r.status_code != 200:
-                return None
-            data = r.json()
-            return data if isinstance(data, dict) and data else None
-        except Exception:
+    try:
+        r = requests.get(
+            f"https://api.fxtwitter.com/status/{tweet_id}",
+            timeout=15,
+            headers={"User-Agent": "Mozilla/5.0"},
+        )
+        if r.status_code != 200:
+            return None
+        data = r.json()
+        tweet = data.get("tweet") if isinstance(data, dict) else None
+        if not isinstance(tweet, dict) or not tweet.get("id"):
             return None
 
-    data = _get("0")
-    if data:
-        return data
+        # Tombstone
+        if tweet.get("type") == "tombstone":
+            return {"__typename": "TweetTombstone", "id_str": str(tweet_id)}
 
-    # Fallback computed token
-    try:
-        import math
-        n = int(tweet_id)
-        val = (n / 1e15) * math.pi
-        token = format(abs(val), ".10f").replace(".", "").replace("0", "")[:12] or "x"
-        return _get(token)
+        author = tweet.get("author") or {}
+        replying = tweet.get("replying_to") or {}
+        parent_id = None
+        if isinstance(replying, dict):
+            parent_id = replying.get("status")
+        elif tweet.get("replying_to_status"):
+            parent_id = tweet.get("replying_to_status")
+
+        # Media in the shape post_from_provider already understands
+        media_details = []
+        media_obj = tweet.get("media") or {}
+        if isinstance(media_obj, dict):
+            for p in media_obj.get("photos") or []:
+                if isinstance(p, dict) and p.get("url"):
+                    media_details.append({"type": "photo", "media_url_https": p["url"]})
+            for v in media_obj.get("videos") or []:
+                if not isinstance(v, dict):
+                    continue
+                media_details.append({
+                    "type": "video",
+                    "media_url_https": v.get("thumbnail_url") or v.get("url"),
+                    "video_info": {
+                        "variants": [{"url": v.get("url"), "content_type": "video/mp4"}]
+                    } if v.get("url") else {},
+                })
+
+        return {
+            "id_str": str(tweet.get("id") or tweet_id),
+            "id": str(tweet.get("id") or tweet_id),
+            "text": tweet.get("text") or "",
+            "full_text": tweet.get("text") or "",
+            "created_at": tweet.get("created_at") or "",
+            "favorite_count": tweet.get("likes") or 0,
+            "retweet_count": tweet.get("retweets") or tweet.get("reposts") or 0,
+            "reply_count": tweet.get("replies") or 0,
+            "quote_count": tweet.get("quotes") or 0,
+            "views": tweet.get("views"),  # None when unavailable (older posts)
+            "in_reply_to_status_id_str": str(parent_id) if parent_id else "",
+            "user": {
+                "screen_name": author.get("screen_name") or "",
+                "name": author.get("name") or "",
+                "id_str": str(author.get("id") or ""),
+                "verified": bool((author.get("verification") or {}).get("verified")),
+                "profile_image_url_https": author.get("avatar_url") or "",
+            },
+            "mediaDetails": media_details,
+            "community_note": tweet.get("community_note"),
+            "is_note_tweet": bool(tweet.get("is_note_tweet")),
+        }
     except Exception:
         return None
+
+
+# ----- isolated metadata refresh (public provider only) -----
+
+def fetch_one_counts(tweet_id: str) -> dict | None:
+    """One status call. Returns {views, likes, reposts, replies} or None."""
+    if not tweet_id or not str(tweet_id).isdigit():
+        return None
+    try:
+        r = requests.get(
+            f"https://api.fxtwitter.com/status/{tweet_id}",
+            timeout=12,
+            headers={"User-Agent": "Mozilla/5.0"},
+        )
+        if r.status_code != 200:
+            return None
+        t = (r.json() or {}).get("tweet") or {}
+        if not t.get("id"):
+            return None
+        return {
+            "views": t.get("views"),
+            "likes": t.get("likes"),
+            "reposts": t.get("retweets") or t.get("reposts"),
+            "replies": t.get("replies"),
+        }
+    except Exception:
+        return None
+
+
+@app.route("/update-counts/<year>/<tweet_id>", methods=["POST"])
+def update_counts(year, tweet_id):
+    """Refresh counts for an archived post and every post in its stored chain.
+    Each ID is fetched on its own so a parent never receives a reply's counts.
+    """
+    if not tweet_id or not tweet_id.isdigit():
+        return jsonify({"error": "invalid id"}), 400
+    if not year or not year.isdigit() or len(year) != 4:
+        return jsonify({"error": "invalid year"}), 400
+
+    try:
+        conn = get_db(year)
+        c = conn.cursor()
+        row = c.execute(
+            "SELECT tweet_id, ancestors_json FROM posts WHERE tweet_id = ?",
+            (tweet_id,),
+        ).fetchone()
+        if not row:
+            conn.close()
+            return jsonify({"error": "post not found"}), 404
+
+        # IDs to update: focal + every ancestor we have stored
+        ids = [tweet_id]
+        ancs = []
+        if row["ancestors_json"]:
+            try:
+                ancs = json.loads(row["ancestors_json"]) or []
+            except Exception:
+                ancs = []
+        for a in ancs:
+            if not isinstance(a, dict):
+                continue
+            aid = str(a.get("tweet_id") or "")
+            if not aid.isdigit():
+                m = re.search(r"/status/(\d+)", a.get("url") or "")
+                aid = m.group(1) if m else ""
+            if aid and aid.isdigit() and aid not in ids:
+                ids.append(aid)
+
+        counts = {}
+        for tid in ids:
+            got = fetch_one_counts(tid)
+            if got:
+                counts[tid] = got
+
+        if tweet_id not in counts:
+            conn.close()
+            return jsonify({"error": "public provider unavailable"}), 502
+
+        # Update each existing row with its own counts only
+        for tid, ac in counts.items():
+            c.execute("""
+                UPDATE posts SET
+                    views = ?,
+                    likes = COALESCE(?, likes),
+                    reposts = COALESCE(?, reposts),
+                    replies = COALESCE(?, replies)
+                WHERE tweet_id = ?
+            """, (
+                int(ac["views"]) if ac["views"] is not None else None,
+                int(ac["likes"]) if ac["likes"] is not None else None,
+                int(ac["reposts"]) if ac["reposts"] is not None else None,
+                int(ac["replies"]) if ac["replies"] is not None else None,
+                tid,
+            ))
+
+        # Patch embedded ancestors so the chain display matches
+        changed = False
+        for a in ancs:
+            if not isinstance(a, dict):
+                continue
+            aid = str(a.get("tweet_id") or "")
+            if not aid.isdigit():
+                m = re.search(r"/status/(\d+)", a.get("url") or "")
+                aid = m.group(1) if m else ""
+            ac = counts.get(aid)
+            if not ac:
+                continue
+            if ac["views"] is not None:
+                a["views"] = int(ac["views"])
+            if ac["likes"] is not None:
+                a["likes"] = int(ac["likes"])
+            if ac["reposts"] is not None:
+                a["reposts"] = int(ac["reposts"])
+            if ac["replies"] is not None:
+                a["replies"] = int(ac["replies"])
+            changed = True
+        if changed:
+            c.execute("UPDATE posts SET ancestors_json = ? WHERE tweet_id = ?",
+                      (json.dumps(ancs), tweet_id))
+
+        conn.commit()
+        conn.close()
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+
+    clean = {}
+    for tid, ac in counts.items():
+        clean[tid] = {
+            "views": int(ac["views"]) if ac["views"] is not None else None,
+            "likes": int(ac["likes"]) if ac["likes"] is not None else None,
+            "reposts": int(ac["reposts"]) if ac["reposts"] is not None else None,
+            "replies": int(ac["replies"]) if ac["replies"] is not None else None,
+        }
+    return jsonify({"ok": True, "counts": clean})
 
 
 def post_from_client(data: dict) -> dict:
@@ -727,13 +906,13 @@ def post_from_client(data: dict) -> dict:
     }
 
 
-def poll_from_syndication(syn: dict) -> dict | None:
-    """Parse a poll from the syndication card, if present.
+def poll_from_provider(raw: dict) -> dict | None:
+    """Parse a poll from the provider card, if present.
     Returns {options: [{label, percent}], total_votes} or None.
     """
-    if not syn or not isinstance(syn, dict):
+    if not raw or not isinstance(raw, dict):
         return None
-    card = syn.get("card")
+    card = raw.get("card")
     if not isinstance(card, dict):
         return None
     name = (card.get("name") or "").lower()
@@ -775,17 +954,17 @@ def poll_from_syndication(syn: dict) -> dict | None:
     return {"options": options, "total_votes": str(total) if total else None}
 
 
-def counts_from_syndication(syn: dict | None, fallback: dict | None = None) -> dict:
-    """Likes/reposts/replies from syndication, else fallback. Views are not in syndication."""
+def counts_from_provider(raw: dict | None, fallback: dict | None = None) -> dict:
+    """Likes/reposts/replies from the public provider, else fallback. Views may be null on older posts."""
     fb = fallback or {}
-    if not isinstance(syn, dict):
+    if not isinstance(raw, dict):
         return {
             "likes": fb.get("likes") or 0,
             "reposts": fb.get("reposts") or 0,
             "replies": fb.get("replies") or 0,
         }
     def pick(key, fb_key):
-        v = syn.get(key)
+        v = raw.get(key)
         return v if v is not None else (fb.get(fb_key) or 0)
     return {
         "likes": pick("favorite_count", "likes"),
@@ -794,13 +973,13 @@ def counts_from_syndication(syn: dict | None, fallback: dict | None = None) -> d
     }
 
 
-def post_from_syndication(syn: dict) -> dict | None:
-    """Convert a syndication tweet object into the canonical Post shape."""
-    if not syn or not isinstance(syn, dict):
+def post_from_provider(raw: dict) -> dict | None:
+    """Convert a public-provider post into the canonical Post shape."""
+    if not raw or not isinstance(raw, dict):
         return None
-    user = syn.get("user") or {}
+    user = raw.get("user") or {}
     screen = user.get("screen_name") or ""
-    qid = str(syn.get("id_str") or syn.get("id") or "")
+    qid = str(raw.get("id_str") or raw.get("id") or "")
     if not qid or not screen:
         return None
 
@@ -836,7 +1015,7 @@ def post_from_syndication(syn: dict) -> dict | None:
                 if not video_url:
                     video_url = mp4s[0]["url"]
 
-    vid = syn.get("video")
+    vid = raw.get("video")
     if isinstance(vid, dict):
         consider_media(vid)
         if not video_thumb:
@@ -853,22 +1032,22 @@ def post_from_syndication(syn: dict) -> dict | None:
             video_url = mp4s[0]["src"]
             has_video = True
 
-    for m in (syn.get("mediaDetails") or []) + (syn.get("photos") or []):
+    for m in (raw.get("mediaDetails") or []) + (raw.get("photos") or []):
         consider_media(m)
 
-    if not has_video and (syn.get("video") or any(
+    if not has_video and (raw.get("video") or any(
         isinstance(m, dict) and (m.get("type") or "").lower() in ("video", "animated_gif")
-        for m in (syn.get("mediaDetails") or [])
+        for m in (raw.get("mediaDetails") or [])
     )):
         has_video = True
 
-    text = syn.get("text") or ""
+    text = raw.get("text") or ""
     card = None
-    counts = counts_from_syndication(syn)
+    counts = counts_from_provider(raw)
 
     return {
         "url": f"https://x.com/{screen}/status/{qid}",
-        "timestamp": syn.get("created_at") or "",
+        "timestamp": raw.get("created_at") or "",
         "text": text,
         "display_name": user.get("name") or screen,
         "username": screen,
@@ -886,7 +1065,7 @@ def post_from_syndication(syn: dict) -> dict | None:
         "likes": counts["likes"],
         "views": 0,
         "quoted": None,
-        "poll": poll_from_syndication(syn),
+        "poll": poll_from_provider(raw),
         "card": card,
         "note": None,
         "community_note": None,
@@ -896,32 +1075,35 @@ def post_from_syndication(syn: dict) -> dict | None:
     }
 
 
-def ancestor_ids_from_syndication(tweet_id: str, max_depth: int = 20) -> tuple[list[str], bool]:
+def ancestor_ids_from_provider(tweet_id: str, max_depth: int = 20) -> tuple[list[str], bool]:
     """Return (parent tweet IDs oldest-first, incomplete).
-    incomplete is True when the walk stopped because syndication failed
-    or returned a reply that is missing its parent ID (sensitive, protected,
-    deleted, transient error, redacted parent, etc.), not because a post
-    simply had no further parent.
+    incomplete is True only when we know the post is a reply but cannot
+    retrieve its parent (provider failure, tombstone, missing parent ID).
+    Original posts (no parent) are never marked incomplete.
     """
     ids = []
     seen = set()
     current = tweet_id
     incomplete = False
+    is_reply = False
 
     for _ in range(max_depth):
         if not current or current in seen:
             break
         seen.add(current)
 
-        syn = fetch_syndication(current)
+        syn = fetch_public_post(current)
         if not syn:
-            incomplete = True
+            # Only mark incomplete if we already know this is a reply
+            # or if this is the starting tweet and we cannot confirm it has no parent
+            if is_reply or current == tweet_id:
+                incomplete = True
             break
 
-        # Tombstone / redacted response (common for sensitive posts).
-        # Syndication "succeeds" but gives us nothing usable.
+        # Tombstone / redacted
         if syn.get("__typename") == "TweetTombstone" or syn.get("tombstone") is not None:
-            incomplete = True
+            if is_reply or current == tweet_id:
+                incomplete = True
             break
 
         parent = syn.get("parent")
@@ -930,12 +1112,22 @@ def ancestor_ids_from_syndication(tweet_id: str, max_depth: int = 20) -> tuple[l
         if isinstance(parent, dict) and (parent.get("id_str") or parent.get("id")):
             parent_id = str(parent.get("id_str") or parent.get("id") or parent_id)
 
+        # Detect if the current tweet is itself a reply
+        if current == tweet_id and parent_id:
+            is_reply = True
+
         if not parent_id or parent_id in seen:
-            # Normal end of chain
+            # Normal end of chain (original post or end of thread)
             break
 
         ids.insert(0, parent_id)
         current = parent_id
+
+    # Final rule: only incomplete if it was a reply and we got no parents
+    if is_reply and not ids:
+        incomplete = True
+    elif not is_reply:
+        incomplete = False
 
     return ids, incomplete
 
@@ -943,13 +1135,13 @@ def ancestor_ids_from_syndication(tweet_id: str, max_depth: int = 20) -> tuple[l
 
 
 
-def apply_article_preview(obj: dict, syn: dict) -> None:
-    """If syndication has an article object, attach a compact preview.
+def apply_article_preview(obj: dict, raw: dict) -> None:
+    """If the provider has an article object, attach a compact preview.
     Used for quotes and ancestors. Does not pollute image_urls or card.
     """
-    if not obj or not isinstance(obj, dict) or not isinstance(syn, dict):
+    if not obj or not isinstance(obj, dict) or not isinstance(raw, dict):
         return
-    article = syn.get("article")
+    article = raw.get("article")
     if not isinstance(article, dict):
         return
     title = (article.get("title") or "").strip()
@@ -973,7 +1165,7 @@ def apply_article_preview(obj: dict, syn: dict) -> None:
 
 def enrich_post(obj: dict, parent_tweet_id: str = "") -> None:
     """Fill gaps on a post-like object (main, quote, or ancestor) after construction.
-    DOM data is left untouched except for fields where syndication is preferred
+    DOM data is left untouched except for fields where the public provider is preferred
     (poll, username, display_name, verified). Other gaps are filled as before.
     """
     if not obj or not isinstance(obj, dict):
@@ -982,7 +1174,7 @@ def enrich_post(obj: dict, parent_tweet_id: str = "") -> None:
     url = obj.get("url") or ""
     m = re.search(r"/status/(\d+)", url)
     tweet_id = m.group(1) if m else None
-    syn = fetch_syndication(tweet_id) if tweet_id else None
+    syn = fetch_public_post(tweet_id) if tweet_id else None
 
     # Article preview: if this object is an article, always attach the compact preview
     # and clear the generic fields that would duplicate images/cards.
@@ -994,7 +1186,7 @@ def enrich_post(obj: dict, parent_tweet_id: str = "") -> None:
         if syn and isinstance(syn, dict) and syn.get("text"):
             obj["original_text"] = syn["text"]
 
-    # Prefer syndication for identity and poll when available
+    # Prefer the public provider for identity and poll when available
     if syn and isinstance(syn, dict):
         user = syn.get("user") or {}
         screen = user.get("screen_name") or ""
@@ -1005,18 +1197,18 @@ def enrich_post(obj: dict, parent_tweet_id: str = "") -> None:
             obj["display_name"] = name
         if "verified" in user or "is_blue_verified" in user:
             obj["verified"] = bool(user.get("verified") or user.get("is_blue_verified"))
-        poll = poll_from_syndication(syn)
+        poll = poll_from_provider(syn)
         if poll:
             obj["poll"] = poll
         else:
-            # Syndication is authoritative: drop any client-scraped poll
+            # Provider is authoritative: drop any client-scraped poll
             # when the tweet has no poll card.
             obj["poll"] = None
 
-    # Missing quote URL (and basic fields) via syndication of the parent
+    # Missing quote URL (and basic fields) via the public provider
     quoted = obj.get("quoted")
     if isinstance(quoted, dict) and not quoted.get("url") and parent_tweet_id:
-        enrich_quote_from_syndication(quoted, parent_tweet_id)
+        enrich_quote_from_provider(quoted, parent_tweet_id)
     # Recurse into nested quote
     if isinstance(obj.get("quoted"), dict):
         qid = ""
@@ -1026,8 +1218,8 @@ def enrich_post(obj: dict, parent_tweet_id: str = "") -> None:
         enrich_post(obj["quoted"], qid or parent_tweet_id)
 
 
-def enrich_media_from_syndication(obj: dict) -> None:
-    """Fill missing media URLs from syndication. Duration always prefers syndication
+def enrich_media_from_provider(obj: dict) -> None:
+    """Fill missing media URLs from the public provider. Duration prefers the provider
     when available (DOM scrape is unreliable). Other fields only fill gaps.
     Recurses into quoted.
     """
@@ -1045,9 +1237,9 @@ def enrich_media_from_syndication(obj: dict) -> None:
         return
 
     if tweet_id:
-        syn = fetch_syndication(tweet_id)
+        syn = fetch_public_post(tweet_id)
         if syn:
-            syn_post = post_from_syndication(syn)
+            syn_post = post_from_provider(syn)
             if syn_post:
                 # Gaps only for media URLs and video flag
                 if not obj.get("image_urls") and syn_post.get("image_urls"):
@@ -1057,40 +1249,41 @@ def enrich_media_from_syndication(obj: dict) -> None:
                     obj["video_thumb_url"] = syn_post["video_thumb_url"]
                 if not obj.get("has_video") and syn_post.get("has_video"):
                     obj["has_video"] = True
-                # Duration: syndication wins over DOM scrape
+                # Duration: provider wins over DOM scrape
                 if syn_post.get("video_duration") is not None:
                     obj["video_duration"] = syn_post["video_duration"]
 
     # Recurse into nested quote
     if isinstance(obj.get("quoted"), dict):
-        enrich_media_from_syndication(obj["quoted"])
+        enrich_media_from_provider(obj["quoted"])
 
 
 def build_ancestors(tweet_id: str, client_map: dict) -> tuple[list[dict], bool]:
-    """Build the ancestor list. Client data wins completely for any ID it has; else syndication.
+    """Build the ancestor list. Client data wins completely for any ID it has; else the public provider.
     Returns (ancestors, chain_incomplete).
     """
     ancestors = []
-    ids, incomplete = ancestor_ids_from_syndication(tweet_id)
+    ids, incomplete = ancestor_ids_from_provider(tweet_id)
     for aid in ids:
         client = client_map.get(aid) if isinstance(client_map, dict) else None
         if isinstance(client, dict) and client.get("url"):
-            ancestors.append(post_from_client(client))
+            post = post_from_client(client)
         else:
-            syn = fetch_syndication(aid)
-            post = post_from_syndication(syn) if syn else None
-            if post:
-                ancestors.append(post)
-            else:
+            syn = fetch_public_post(aid)
+            post = post_from_provider(syn) if syn else None
+            if not post:
                 incomplete = True
+                continue
+        post["tweet_id"] = aid
+        ancestors.append(post)
     return ancestors, incomplete
 
 
-def enrich_quote_from_syndication(quoted: dict, main_tweet_id: str) -> None:
-    """If the quote is missing its URL, fill it (and basic fields) from syndication."""
+def enrich_quote_from_provider(quoted: dict, main_tweet_id: str) -> None:
+    """If the quote is missing its URL, fill it (and basic fields) from the public provider."""
     if not quoted or not isinstance(quoted, dict) or quoted.get("url"):
         return
-    syn = fetch_syndication(main_tweet_id)
+    syn = fetch_public_post(main_tweet_id)
     if not syn:
         return
     qt = syn.get("quoted_tweet")
@@ -1117,7 +1310,7 @@ def ancestor_ids():
     tweet_id = (request.args.get("id") or "").strip()
     if not tweet_id.isdigit():
         return jsonify({"ids": []})
-    ids, _ = ancestor_ids_from_syndication(tweet_id)
+    ids, _ = ancestor_ids_from_provider(tweet_id)
     return jsonify({"ids": ids})
 
 
@@ -1255,9 +1448,9 @@ def archive_article():
     preview_text = (data.get("preview_text") or "")[:280]
     title = data.get("title") or ""
 
-    # Prefer syndication counts (immune to liked/reposted button state). Views stay client-side.
-    syn = fetch_syndication(tweet_id)
-    counts = counts_from_syndication(syn, {
+    # Prefer provider counts (immune to liked/reposted button state). Views stay client-side.
+    syn = fetch_public_post(tweet_id)
+    counts = counts_from_provider(syn, {
         "likes": data.get("likes") or 0,
         "reposts": data.get("reposts") or 0,
         "replies": data.get("replies") or 0,
@@ -1353,18 +1546,18 @@ def archive_post():
     if not isinstance(visible_posts, dict):
         visible_posts = {}
 
-    # Syndication owns the chain; client data wins completely for any ID it has.
+    # Public provider owns the chain; client data wins completely for any ID it has.
     ancestors, chain_incomplete = build_ancestors(tweet_id, visible_posts)
 
     # Main post always comes from the client (DOM fidelity for text, notes, etc.).
     main_post = post_from_client(data)
 
-    # If client sent no quoted object, synthesize one from the parent syndication
+    # If client sent no quoted object, synthesize one from the parent via the public provider
     # (covers article quotes that the DOM extractor missed).
     if not main_post.get("quoted"):
-        syn = fetch_syndication(tweet_id)
+        syn = fetch_public_post(tweet_id)
         if syn and isinstance(syn.get("quoted_tweet"), dict):
-            qpost = post_from_syndication(syn["quoted_tweet"])
+            qpost = post_from_provider(syn["quoted_tweet"])
             if qpost:
                 main_post["quoted"] = qpost
 
@@ -1377,12 +1570,12 @@ def archive_post():
             anc_id = am.group(1)
         enrich_post(anc, anc_id or tweet_id)
 
-    # Authoritative article pass: syndication decides what is an article.
+    # Authoritative article pass: the public provider decides what is an article.
     # Force article_preview on quoted/ancestors, and strip covers from the main post.
-    main_syn = fetch_syndication(tweet_id)
+    main_syn = fetch_public_post(tweet_id)
 
-    # Counts: syndication is immune to liked/reposted button state. Views stay DOM-only.
-    counts = counts_from_syndication(main_syn, main_post)
+    # Counts: the public provider is immune to liked/reposted button state. Views stay DOM-only.
+    counts = counts_from_provider(main_syn, main_post)
     main_post["likes"] = counts["likes"]
     main_post["reposts"] = counts["reposts"]
     main_post["replies"] = counts["replies"]
@@ -1398,7 +1591,7 @@ def archive_post():
         if isinstance(qt.get("article"), dict):
             # Ensure we have a quoted object and force the preview onto it
             if not isinstance(main_post.get("quoted"), dict):
-                qpost = post_from_syndication(qt)
+                qpost = post_from_provider(qt)
                 if qpost:
                     main_post["quoted"] = qpost
             if isinstance(main_post.get("quoted"), dict):
@@ -1414,7 +1607,7 @@ def archive_post():
         if am:
             aid = am.group(1)
         if aid:
-            asyn = fetch_syndication(aid)
+            asyn = fetch_public_post(aid)
             if asyn and isinstance(asyn.get("article"), dict):
                 apply_article_preview(anc, asyn)
 
@@ -1453,10 +1646,10 @@ def archive_post():
         main_post["quoted"] = None
 
     # Unified media-gap fill (images, video thumbs, has_video) before localization
-    enrich_media_from_syndication(main_post)
+    enrich_media_from_provider(main_post)
     for anc in ancestors:
         if isinstance(anc, dict):
-            enrich_media_from_syndication(anc)
+            enrich_media_from_provider(anc)
 
     minimal = bool(data.get("minimal"))
     size = "small" if minimal else "orig"
@@ -1530,7 +1723,7 @@ def archive_post():
 
     # ---------- Pull final values for the DB insert ----------
     # Main text, notes, counts, and unavailable stay as the client extracted them
-    # (DOM fidelity). Identity and poll prefer the enriched values from syndication when present.
+    # (DOM fidelity). Identity and poll prefer the enriched values from the public provider when present.
     # Media paths and nested objects are the localized/enriched versions.
     quoted = main_post.get("quoted")
     card = main_post.get("card")
@@ -1770,7 +1963,7 @@ def api_posts():
                 "replies": row["replies"] or 0,
                 "reposts": row["reposts"] or 0,
                 "likes": row["likes"] or 0,
-                "views": row["views"] or 0,
+                "views": row["views"] if row["views"] is not None else None,
                 "avatar_path": row["avatar_path"] or "",
                 "quoted": safe_json(row["quoted_json"]),
                 "poll": safe_json(row["poll_json"]),
@@ -1803,7 +1996,7 @@ def api_posts():
                 "replies": row["replies"] or 0,
                 "reposts": row["reposts"] or 0,
                 "likes": row["likes"] or 0,
-                "views": row["views"] or 0,
+                "views": row["views"] if row["views"] is not None else None,
                 "avatar_path": row["avatar_path"] or "",
                 "minimal": bool(row["minimal"] if "minimal" in row.keys() else 0),
             })
